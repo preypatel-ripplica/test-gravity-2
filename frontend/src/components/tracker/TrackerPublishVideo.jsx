@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { apiFetchProgress } from '../../api'
 import VideoUrlAttachField from '../VideoUrlAttachField'
 import PublishProgressBusy from '../PublishProgressBusy'
@@ -20,21 +20,6 @@ export default function TrackerPublishVideo({ card, weekContext, onChange }) {
   const [videoUrlsByChannel, setVideoUrlsByChannel] = useState({})
   const [socialVideoLink, setSocialVideoLink] = useState('')
   const [busy, setBusy] = useState(false)
-  const seededVideo = useRef(false)
-  const uploadedVideo = String(card.assets?.video_url || '').trim()
-
-  useEffect(() => {
-    if (seededVideo.current || !uploadedVideo || !channels.length) return
-    seededVideo.current = true
-    setVideoUrlsByChannel((prev) => {
-      const next = { ...prev }
-      for (const channel of channels) {
-        if (!next[channel.id]) next[channel.id] = uploadedVideo
-      }
-      return next
-    })
-    setSocialVideoLink((prev) => prev || uploadedVideo)
-  }, [uploadedVideo, channels])
   const [publishStage, setPublishStage] = useState('')
 
   const selectedYtChannels = useMemo(

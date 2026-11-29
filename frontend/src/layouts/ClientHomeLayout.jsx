@@ -114,6 +114,11 @@ export default function ClientHomeLayout() {
             <NavItem to={`${base}/gbp`} icon={<i className="fa-solid fa-store" />}>
               Google Business
             </NavItem>
+            {user?.type === 'client' ? null : (
+              <NavItem to="/bot" icon={<i className="fa-brands fa-whatsapp" />}>
+                WhatsApp
+              </NavItem>
+            )}
           </NavSection>
         </nav>
 

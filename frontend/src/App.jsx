@@ -38,6 +38,7 @@ import ClientGbpPosts from './pages/ClientGbpPosts'
 import ClientGbpProfile from './pages/ClientGbpProfile'
 import ClientGbpReviews from './pages/ClientGbpReviews'
 import ClientOverview from './pages/ClientOverview'
+import ClientOverviewForClient from './pages/ClientOverviewForClient'
 import ClientSettings from './pages/ClientSettings'
 import ClientProfileLayout from './layouts/ClientProfileLayout'
 import ClientTrackerLayout from './layouts/ClientTrackerLayout'
@@ -55,10 +56,13 @@ import ClientReports from './pages/ClientReports'
 import ClientScripts from './pages/ClientScripts'
 import ClientPostVideo from './pages/ClientPostVideo'
 import ClientSocialGenerate from './pages/ClientSocialGenerate'
+import ClientSocialSchedule from './pages/ClientSocialSchedule'
 import ClientStaticContent from './pages/ClientStaticContent'
 import ClientStaticCalendar from './pages/ClientStaticCalendar'
 import ClientSocialInstagram from './pages/ClientSocialInstagram'
 import ClientSocialFacebook from './pages/ClientSocialFacebook'
+import ClientSocialInstagramForClient from './pages/ClientSocialInstagramForClient'
+import ClientSocialFacebookForClient from './pages/ClientSocialFacebookForClient'
 import ClientYoutubeConnection from './pages/ClientYoutubeConnection'
 import ClientPostingMix from './pages/ClientPostingMix'
 import ClientSocialFestivals from './pages/ClientSocialFestivals'
@@ -279,8 +283,27 @@ function WebsiteCollectionEntriesRedirect() {
   return <Navigate to={`/clients/${clientId}/website/entries${qs}`} replace />
 }
 
-function VideosHome() {
-  return <ClientOverview />
+function forClientUser(ClientPage, InternalPage) {
+  return function TypeGatedPage(props) {
+    const { user } = useAuth()
+    if (user?.type === 'client') return <ClientPage {...props} />
+    return <InternalPage {...props} />
+  }
+}
+
+const VideosHome = forClientUser(ClientOverviewForClient, ClientOverview)
+const SocialGenerateHome = forClientUser(ClientStaticContent, ClientSocialGenerate)
+const SocialScheduleHome = forClientUser(ClientStaticCalendar, ClientSocialSchedule)
+const InstagramConnectionHome = forClientUser(ClientSocialInstagramForClient, ClientSocialInstagram)
+const FacebookConnectionHome = forClientUser(ClientSocialFacebookForClient, ClientSocialFacebook)
+
+function ClientOnlyRoute({ children }) {
+  const { user } = useAuth()
+  const { clientId } = useParams()
+  if (user?.type !== 'client') {
+    return <Navigate to={`/clients/${clientId}/videos`} replace />
+  }
+  return children
 }
 
 export default function App() {
@@ -386,8 +409,22 @@ export default function App() {
           }
         >
           <Route index element={<VideosHome />} />
-          <Route path="content" element={<ClientContent view="new" />} />
-          <Route path="calendar" element={<ClientVideoCalendar />} />
+          <Route
+            path="content"
+            element={
+              <ClientOnlyRoute>
+                <ClientContent view="new" />
+              </ClientOnlyRoute>
+            }
+          />
+          <Route
+            path="calendar"
+            element={
+              <ClientOnlyRoute>
+                <ClientVideoCalendar />
+              </ClientOnlyRoute>
+            }
+          />
           <Route path="library" element={<ClientVideos />} />
           <Route path="post" element={<ClientPostVideo />} />
           <Route path="content-plan" element={<ClientContentPlan />} />
@@ -437,8 +474,8 @@ export default function App() {
           <Route path="deliverables" element={<ClientDeliverables />} />
           <Route path="connections" element={<Navigate to="youtube" replace />} />
           <Route path="connections/youtube" element={<ClientYoutubeConnection />} />
-          <Route path="connections/instagram" element={<ClientSocialInstagram />} />
-          <Route path="connections/facebook" element={<ClientSocialFacebook />} />
+          <Route path="connections/instagram" element={<InstagramConnectionHome />} />
+          <Route path="connections/facebook" element={<FacebookConnectionHome />} />
           <Route path="connections/posting-mix" element={<ClientPostingMix />} />
           <Route path="keywords" element={<ClientSettings />} />
           <Route path="youtube-settings" element={<RedirectToKeywords />} />
@@ -462,11 +499,9 @@ export default function App() {
           <Route index element={<Navigate to="generate" replace />} />
           <Route path="instagram" element={<RedirectToInstagramConnection />} />
           <Route path="facebook" element={<RedirectToFacebookConnection />} />
-          <Route path="generate" element={<ClientStaticContent />} />
-          <Route path="schedule" element={<ClientStaticCalendar />} />
+          <Route path="generate" element={<SocialGenerateHome />} />
+          <Route path="schedule" element={<SocialScheduleHome />} />
           <Route path="festivals" element={<ClientSocialFestivals />} />
-          {/* Legacy generate UI kept importable; Create Post uses ClientStaticContent */}
-          <Route path="generate-legacy" element={<ClientSocialGenerate />} />
         </Route>
 
         <Route

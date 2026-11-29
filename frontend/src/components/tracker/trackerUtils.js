@@ -827,8 +827,16 @@ export function maybeAdvanceStage(card) {
     if (hasTrackerScript(card)) bump('script_generated')
     if (hasAudioOrVideo(card)) bump('audio_generated')
     if (hasVideoFile(card)) bump('video_edited')
-    if (card.review_state === 'shared' || card.review_state === 'approved') bump('shared_with_doctor')
+    // Client review_state only; staff cards without it keep doctor-share notes/files path.
+    if (card.review_state === 'shared' || card.review_state === 'approved') {
+      bump('shared_with_doctor')
+    } else if (hasDoctorShare(card)) {
+      bump('shared_with_doctor')
+    }
     if (card.review_state === 'approved') {
+      if (localeHasTitle(card.yt_locales || {})) bump('yt_metadata_generated')
+      if (hasLiveDestination(card)) bump('posted')
+    } else if (!card.review_state) {
       if (localeHasTitle(card.yt_locales || {})) bump('yt_metadata_generated')
       if (hasLiveDestination(card)) bump('posted')
     }
