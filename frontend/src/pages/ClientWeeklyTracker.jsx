@@ -18,7 +18,8 @@ import { useUI } from '../context/UIContext'
 
 export default function ClientWeeklyTracker() {
   const { client, clientId, isEditor } = useOutletContext()
-  const { token } = useAuth()
+  const { token, user } = useAuth()
+  const isClient = user?.type === 'client'
   const { toast } = useUI()
   const { today, year, month, week, setYear, setMonth, setWeek, focusCardId } = useSnapCurrentWeek()
   const [weekSummaries, setWeekSummaries] = useState({})
@@ -111,8 +112,9 @@ export default function ClientWeeklyTracker() {
             </div>
           </div>
           <p>
-            Today is {today.date.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}.
-            Every move is stamped with who made it.
+            {isClient
+              ? 'Status of your videos. Record your voice when a script is ready, and review the cut when it is shared.'
+              : `Today is ${today.date.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}. Every move is stamped with who made it.`}
           </p>
         </div>
       </header>

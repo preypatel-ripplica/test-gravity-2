@@ -827,9 +827,15 @@ export function maybeAdvanceStage(card) {
     if (hasTrackerScript(card)) bump('script_generated')
     if (hasAudioOrVideo(card)) bump('audio_generated')
     if (hasVideoFile(card)) bump('video_edited')
-    if (hasDoctorShare(card)) bump('shared_with_doctor')
-    if (localeHasTitle(card.yt_locales || {})) bump('yt_metadata_generated')
-    if (hasLiveDestination(card)) bump('posted')
+    if (card.review_state === 'shared' || card.review_state === 'approved') bump('shared_with_doctor')
+    if (card.review_state === 'approved') {
+      if (localeHasTitle(card.yt_locales || {})) bump('yt_metadata_generated')
+      if (hasLiveDestination(card)) bump('posted')
+    }
+    if (card.review_state === 'changes') {
+      const edited = stages.indexOf('video_edited')
+      if (edited >= 0 && idx > edited) idx = edited
+    }
   }
   if (hasLiveDestination(card)) {
     if (card.type === 'blog') bump('published')

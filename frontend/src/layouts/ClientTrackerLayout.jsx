@@ -85,7 +85,7 @@ export default function ClientTrackerLayout() {
             </NavItem>
           </NavSection>
 
-          {!isEditor ? (
+          {!isEditor && user?.type !== 'client' ? (
             <NavSection title="Tracker">
               <NavItem to={base} end icon={<i className="fa-solid fa-layer-group" />}>
                 Default trackers

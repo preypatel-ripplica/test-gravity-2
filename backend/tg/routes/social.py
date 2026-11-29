@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import hmac
+import os
 import base64
 import json
 import mimetypes
 import random
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -12,8 +16,8 @@ from urllib.parse import urlencode
 
 import httpx
 import holidays
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, status, Request, UploadFile, File, Form
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi import APIRouter, Body, Depends, Form, File, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 
 from backend.tg import schemas
 from backend.tg.auth import get_current_user
@@ -159,12 +163,15 @@ def _require_client(username: str, client_id: str) -> dict:
 
 
 def _instagram_config_response(client_id: str) -> schemas.InstagramConfigResponse:
-    config = get_instagram_app_config(client_id) or {}
+    client_config = get_instagram_app_config(client_id) or {}
+    platform = _platform_app(client_config)
     connection = get_instagram_connection(client_id) or {}
+    uses_platform = not (client_config.get("app_id") or "").strip() and bool(platform.get("app_id"))
     return schemas.InstagramConfigResponse(
         client_id=client_id,
-        app_id=config.get("app_id"),
-        has_app_secret=bool(config.get("app_secret")),
+        app_id=platform.get("app_id") or None,
+        has_app_secret=bool(platform.get("app_secret")),
+        uses_platform_app=uses_platform,
         redirect_uri=settings.INSTAGRAM_REDIRECT_URI,
         connection=schemas.InstagramConnectionSummary(
             connected=bool(connection.get("access_token") and connection.get("instagram_user_id")),
@@ -699,17 +706,65 @@ def instagram_config_save(
     return _instagram_config_response(body.client_id)
 
 
+def _platform_app(config: dict | None) -> dict:
+    """A client's saved Meta app wins. Otherwise use the Plug app."""
+    config = config or {}
+    return {
+        "app_id": (config.get("app_id") or os.getenv("META_APP_ID") or "").strip(),
+        "app_secret": (config.get("app_secret") or os.getenv("META_APP_SECRET") or "").strip(),
+    }
+
+
+def _oauth_return_payload(body: schemas.SocialClientRequest) -> dict:
+    return_to = (body.return_to or "").strip().lower()
+    payload: dict = {}
+    if return_to == "setup":
+        payload["return_to"] = "setup"
+        if body.setup_step is not None:
+            payload["setup_step"] = int(body.setup_step)
+    return payload
+
+
+def _setup_oauth_redirect(provider: str, status_value: str, state_row: dict | None = None) -> str:
+    front = (settings.FRONTEND_URL or "").rstrip("/")
+    step = (state_row or {}).get("setup_step")
+    params = {f"{provider}_auth": status_value}
+    if step is not None:
+        params["step"] = str(step)
+    return f"{front}/setup?{urlencode(params)}"
+
+
+def _social_oauth_redirect(
+    *,
+    provider: str,
+    client_id: str | None,
+    status_value: str,
+    state_row: dict | None = None,
+) -> RedirectResponse:
+    row = state_row or {}
+    if row.get("return_to") == "setup":
+        return RedirectResponse(_setup_oauth_redirect(provider, status_value, row))
+    front = (settings.FRONTEND_URL or "").rstrip("/")
+    if client_id:
+        path = "instagram" if provider == "instagram" else "facebook"
+        # Prefer profile connections path used by the app shell.
+        return RedirectResponse(
+            f"{front}/clients/{client_id}/profile/connections/{path}?{provider}_auth={status_value}"
+        )
+    return RedirectResponse(f"{front}/clients?{provider}_auth={status_value}")
+
+
 @router.post("/social.instagram.connect-url", response_model=schemas.InstagramConnectUrlResponse)
 def instagram_connect_url(
     body: schemas.SocialClientRequest,
     current_user: dict = Depends(get_current_user),
 ):
     _require_client(current_user["username"], body.client_id)
-    config = get_instagram_app_config(body.client_id) or {}
+    config = _platform_app(get_instagram_app_config(body.client_id))
     if not config.get("app_id") or not config.get("app_secret"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Save this client's Instagram App ID and App Secret first.",
+            detail="Instagram app credentials are not configured. Set META_APP_ID and META_APP_SECRET, or save this client's App ID and Secret.",
         )
 
     state = str(uuid.uuid4())
@@ -719,6 +774,7 @@ def instagram_connect_url(
             "client_id": body.client_id,
             "username": current_user["username"],
             "created_at": _now_iso(),
+            **_oauth_return_payload(body),
         },
     )
     params = {
@@ -750,9 +806,14 @@ async def instagram_callback(
 
     client_id = state_row.get("client_id")
     username = state_row.get("username")
-    config = get_instagram_app_config(client_id) or {}
+    config = _platform_app(get_instagram_app_config(client_id))
     if not client_id or not username or not config.get("app_id") or not config.get("app_secret"):
-        return RedirectResponse(f"{settings.FRONTEND_URL}/clients?instagram_auth=config")
+        return _social_oauth_redirect(
+            provider="instagram",
+            client_id=client_id,
+            status_value="config",
+            state_row=state_row,
+        )
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -820,20 +881,31 @@ async def instagram_callback(
             update_creator(username, instagram_connected=True)
             return RedirectResponse(f"{settings.FRONTEND_URL}/plug/analytics")
 
-        return RedirectResponse(
-            f"{settings.FRONTEND_URL}/clients/{client_id}/social/instagram?instagram_auth=success"
+        return _social_oauth_redirect(
+            provider="instagram",
+            client_id=client_id,
+            status_value="success",
+            state_row=state_row,
         )
     except (httpx.HTTPError, ValueError) as exc:
         print(f"[instagram] callback failed client={client_id}: {exc}", flush=True)
-        return RedirectResponse(
-            f"{settings.FRONTEND_URL}/clients/{client_id}/social/instagram?instagram_auth=error"
+        return _social_oauth_redirect(
+            provider="instagram",
+            client_id=client_id,
+            status_value="error",
+            state_row=state_row,
         )
 
+
 def _facebook_config_response(client_id: str) -> schemas.FacebookConfigResponse:
-    config = get_facebook_app_config(client_id) or {}
+    client_config = get_facebook_app_config(client_id) or {}
+    platform = _platform_app(client_config)
     connection = get_facebook_connection(client_id) or {}
+    uses_platform = not (client_config.get("app_id") or "").strip() and bool(platform.get("app_id"))
     return schemas.FacebookConfigResponse(
-        app_id=config.get("app_id"),
+        app_id=platform.get("app_id") or None,
+        has_app_secret=bool(platform.get("app_secret")),
+        uses_platform_app=uses_platform,
         redirect_uri=settings.FACEBOOK_REDIRECT_URI,
         connection=schemas.FacebookConnectionSummary(
             connected=bool(connection.get("access_token") and connection.get("facebook_user_id")),
@@ -877,11 +949,11 @@ def facebook_connect_url(
     current_user: dict = Depends(get_current_user),
 ):
     _require_client(current_user["username"], body.client_id)
-    config = get_facebook_app_config(body.client_id) or {}
+    config = _platform_app(get_facebook_app_config(body.client_id))
     if not config.get("app_id") or not config.get("app_secret"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Save this client's Facebook App ID and App Secret first.",
+            detail="Facebook app credentials are not configured. Set META_APP_ID and META_APP_SECRET, or save this client's App ID and Secret.",
         )
 
     state = str(uuid.uuid4())
@@ -891,6 +963,7 @@ def facebook_connect_url(
             "client_id": body.client_id,
             "username": current_user["username"],
             "created_at": _now_iso(),
+            **_oauth_return_payload(body),
         },
     )
     params = {
@@ -921,9 +994,14 @@ async def facebook_callback(
 
     client_id = state_row.get("client_id")
     username = state_row.get("username")
-    config = get_facebook_app_config(client_id) or {}
+    config = _platform_app(get_facebook_app_config(client_id))
     if not client_id or not username or not config.get("app_id") or not config.get("app_secret"):
-        return RedirectResponse(f"{settings.FRONTEND_URL}/clients?facebook_auth=config")
+        return _social_oauth_redirect(
+            provider="facebook",
+            client_id=client_id,
+            status_value="config",
+            state_row=state_row,
+        )
 
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
@@ -954,7 +1032,7 @@ async def facebook_callback(
             long_resp.raise_for_status()
             long_data = long_resp.json()
             access_token = long_data.get("access_token") or short_token
-            
+
             me_resp = await client.get(
                 "https://graph.facebook.com/me",
                 params={
@@ -984,13 +1062,19 @@ async def facebook_callback(
                 "connected_at": now.isoformat(),
             },
         )
-        return RedirectResponse(
-            f"{settings.FRONTEND_URL}/clients/{client_id}/social/facebook?facebook_auth=success"
+        return _social_oauth_redirect(
+            provider="facebook",
+            client_id=client_id,
+            status_value="success",
+            state_row=state_row,
         )
     except (httpx.HTTPError, ValueError) as exc:
         print(f"[facebook] callback failed client={client_id}: {exc}", flush=True)
-        return RedirectResponse(
-            f"{settings.FRONTEND_URL}/clients/{client_id}/social/facebook?facebook_auth=error"
+        return _social_oauth_redirect(
+            provider="facebook",
+            client_id=client_id,
+            status_value="error",
+            state_row=state_row,
         )
 
 
@@ -1045,6 +1129,135 @@ def facebook_disconnect(
     _require_client(current_user["username"], body.client_id)
     save_facebook_connection(body.client_id, {})
     return _facebook_config_response(body.client_id)
+
+
+@router.post("/social.instagram.disconnect", response_model=schemas.InstagramConfigResponse)
+def instagram_disconnect(
+    body: schemas.SocialClientRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    _require_client(current_user["username"], body.client_id)
+    save_instagram_connection(body.client_id, {})
+    return _instagram_config_response(body.client_id)
+
+
+def _b64url_decode(value: str) -> bytes:
+    padded = value + "=" * (-len(value) % 4)
+    return base64.urlsafe_b64decode(padded.encode("utf-8"))
+
+
+def _parse_meta_signed_request(signed_request: str, app_secret: str) -> dict:
+    try:
+        encoded_sig, payload = signed_request.split(".", 1)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid signed_request") from exc
+    sig = _b64url_decode(encoded_sig)
+    expected = hmac.new(app_secret.encode("utf-8"), payload.encode("utf-8"), hashlib.sha256).digest()
+    if not hmac.compare_digest(sig, expected):
+        raise HTTPException(status_code=403, detail="Bad signed_request signature")
+    try:
+        data = json.loads(_b64url_decode(payload).decode("utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid signed_request payload") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Invalid signed_request payload")
+    return data
+
+
+def _meta_app_secret() -> str:
+    secret = (os.getenv("META_APP_SECRET") or "").strip()
+    if not secret:
+        raise HTTPException(status_code=500, detail="META_APP_SECRET is not configured")
+    return secret
+
+
+def _clear_meta_connections_for_user(user_id: str) -> int:
+    """Clear Instagram/Facebook OAuth secrets matching a Meta user id."""
+    from backend.tg.database import project_secrets_col
+    from backend.main.models import SecretKind
+
+    uid = str(user_id or "").strip()
+    if not uid:
+        return 0
+    cleared = 0
+    query = {
+        "kind": SecretKind.OAUTH.value,
+        "provider": {"$in": ["instagram", "facebook"]},
+        "$or": [
+            {"external_account_id": uid},
+            {"metadata.facebook_user_id": uid},
+            {"metadata.tg_extra.facebook_user_id": uid},
+            {"metadata.tg_extra.instagram_user_id": uid},
+        ],
+    }
+    for doc in project_secrets_col().find(query):
+        client_id = doc.get("project_id")
+        provider = doc.get("provider")
+        if not client_id or provider not in ("instagram", "facebook"):
+            continue
+        if provider == "instagram":
+            save_instagram_connection(client_id, {})
+        else:
+            save_facebook_connection(client_id, {})
+        cleared += 1
+    return cleared
+
+
+@router.post("/social.meta.deauthorize")
+async def meta_deauthorize(request: Request):
+    """Meta App Dashboard → Deauthorize Callback URL."""
+    form = await request.form()
+    signed = str(form.get("signed_request") or "").strip()
+    if not signed:
+        raise HTTPException(status_code=400, detail="signed_request required")
+    data = _parse_meta_signed_request(signed, _meta_app_secret())
+    user_id = str(data.get("user_id") or "")
+    cleared = _clear_meta_connections_for_user(user_id)
+    print(f"[meta] deauthorize user_id={user_id} cleared={cleared}", flush=True)
+    return {"ok": True, "cleared": cleared}
+
+
+@router.post("/social.meta.data-deletion")
+async def meta_data_deletion(request: Request):
+    """Meta App Dashboard → Data Deletion Request Callback URL."""
+    from backend.main.db import get_db
+    from backend.main.models import utc_now
+
+    form = await request.form()
+    signed = str(form.get("signed_request") or "").strip()
+    if not signed:
+        raise HTTPException(status_code=400, detail="signed_request required")
+    data = _parse_meta_signed_request(signed, _meta_app_secret())
+    user_id = str(data.get("user_id") or "")
+    confirmation_code = secrets.token_urlsafe(16)
+    _clear_meta_connections_for_user(user_id)
+    get_db()["meta_data_deletion_requests"].insert_one(
+        {
+            "confirmation_code": confirmation_code,
+            "user_id": user_id,
+            "status": "received",
+            "created_at": utc_now(),
+        }
+    )
+    front = (settings.FRONTEND_URL or "").rstrip("/")
+    status_url = f"{front}/data-deletion?code={confirmation_code}"
+    return JSONResponse({"url": status_url, "confirmation_code": confirmation_code})
+
+
+@router.post("/social.meta.data-deletion.status")
+def meta_data_deletion_status(body: dict = Body(default=None)):
+    from backend.main.db import get_db
+
+    code = str((body or {}).get("code") or "").strip()
+    if len(code) < 4:
+        raise HTTPException(status_code=400, detail="confirmation code required")
+    row = get_db()["meta_data_deletion_requests"].find_one(
+        {"confirmation_code": code},
+        {"_id": 0, "confirmation_code": 1, "status": 1, "created_at": 1},
+    )
+    if not row:
+        raise HTTPException(status_code=404, detail="Unknown confirmation code")
+    return row
 
 
 @router.post("/social.instagram.media.get", response_model=schemas.InstagramMediaResponse)
@@ -1283,6 +1496,20 @@ async def social_post_draft_generate(
             topic_text = custom_prompt
             generation_origin = ORIGIN_MANUAL_FESTIVAL
         festive_prompt = custom_prompt or f"Create a very engaging and celebratory post for {topic_text}."
+    elif source_type == "idea":
+        # Freeform Create Post pipeline (plan → resources → AI generate).
+        topic_text = (body.topic_text or body.custom_prompt or "").strip()
+        if not topic_text:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Add a short idea for the post first.",
+            )
+        topic_id = (body.topic_id or "").strip() or f"idea_{uuid.uuid4()}"
+        kind = (body.post_kind or "post").strip()
+        festive_prompt = (
+            (body.custom_prompt or "").strip()
+            or f"Create a clear Instagram static post. Kind: {kind}. Idea: {topic_text}."
+        )
     else:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid source type")
 
@@ -1305,13 +1532,14 @@ async def social_post_draft_generate(
     if not references:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No suitable static Instagram posts found for style references.",
+            detail="No suitable static Instagram posts found for style references. Upload an image in Resources, or connect Instagram with past posts.",
         )
+    brief_prompt = festive_prompt if source_type in {"festival", "idea"} else body.custom_prompt
     brief = await profession_for(body.client_id, current_user["username"]).build_static_brief(
         client=client, 
         topic_text=topic_text or "Untitled", 
         script=script, 
-        custom_prompt=festive_prompt if source_type == "festival" else body.custom_prompt,
+        custom_prompt=brief_prompt,
         festive=source_type == "festival",
     )
     image_url, image_payload = await _generate_social_image(
@@ -1319,7 +1547,7 @@ async def social_post_draft_generate(
         brief=brief,
         references=references,
         post_id=post_id,
-        custom_prompt=festive_prompt if source_type == "festival" else body.custom_prompt,
+        custom_prompt=brief_prompt,
     )
     payload = {
             "client_id": body.client_id,
@@ -1340,6 +1568,8 @@ async def social_post_draft_generate(
             "publish_status": "draft",
             "publish_targets": ["instagram"],
             "queue_order": None,
+            "scheduled_at": None,
+            "post_kind": (body.post_kind or None),
             "created_at": _now_iso(),
         }
     if generation_origin:
@@ -1347,7 +1577,7 @@ async def social_post_draft_generate(
         payload["generation_origin"] = generation_origin
     post = save_social_post(post_id, payload)
     post = mark_social_post_selected(post_id) or post
-    return schemas.SocialPostDraftResponse(post=schemas.SocialPostDraft(**post))
+    return schemas.SocialPostDraftResponse(post=_coerce_social_draft(post))
 
 
 async def _wait_instagram_container_ready(
@@ -1656,8 +1886,80 @@ async def social_post_queue_add(
     post["publish_status"] = "scheduled"
     post["publish_targets"] = body.targets
     post["queue_order"] = max_order + 1
+    if body.scheduled_at:
+        post["scheduled_at"] = body.scheduled_at
     post = save_social_post(body.post_id, post)
-    return schemas.SocialPostDraftResponse(post=schemas.SocialPostDraft(**post))
+    return schemas.SocialPostDraftResponse(post=_coerce_social_draft(post))
+
+
+@router.post("/social.post.schedule-time", response_model=schemas.SocialPostDraftResponse)
+async def social_post_schedule_time(
+    body: schemas.SocialPostScheduleTimeRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    _require_client(current_user["username"], body.client_id)
+    post = fetch_social_post(body.post_id)
+    if not post or post.get("client_id") != body.client_id:
+        raise HTTPException(status_code=404, detail="Post not found")
+    when = (body.scheduled_at or "").strip()
+    if not when:
+        raise HTTPException(status_code=400, detail="scheduled_at is required")
+    post["scheduled_at"] = when
+    post["publish_status"] = "scheduled"
+    if not post.get("queue_order"):
+        queued_posts = fetch_scheduled_posts(body.client_id)
+        max_order = max([p.get("queue_order", 0) for p in queued_posts] + [0])
+        post["queue_order"] = max_order + 1
+    if not post.get("publish_targets"):
+        post["publish_targets"] = ["instagram"]
+    post = save_social_post(body.post_id, post)
+    return schemas.SocialPostDraftResponse(post=_coerce_social_draft(post))
+
+
+@router.post("/social.post-draft.manual", response_model=schemas.SocialPostDraftResponse)
+async def social_post_draft_manual(
+    body: schemas.SocialPostManualDraftRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Designer / upload path: save caption + artwork without AI image generation."""
+    _require_client(current_user["username"], body.client_id)
+    topic_text = (body.topic_text or "").strip()
+    caption = (body.caption or "").strip()
+    image_url = (body.image_url or "").strip()
+    if not topic_text or not caption or not image_url:
+        raise HTTPException(status_code=400, detail="topic_text, caption, and image_url are required")
+    post_id = f"social:{uuid.uuid4()}"
+    brief = {
+        "headline": (body.headline or topic_text)[:80],
+        "subheadline": (body.subheadline or "")[:120],
+        "supporting_text": "",
+        "caption": caption,
+        "cta": (body.cta or "")[:80],
+    }
+    payload = {
+        "client_id": body.client_id,
+        "platform": "instagram",
+        "source_type": "idea",
+        "topic_id": f"idea_manual_{uuid.uuid4()}",
+        "topic_text": topic_text,
+        "content_plan_item_id": None,
+        "brief": brief,
+        "image_status": "ready",
+        "image_model": None,
+        "image_url": image_url,
+        "reference_media_ids": [],
+        "status": "draft",
+        "publish_status": "draft",
+        "publish_targets": body.publish_targets or ["instagram"],
+        "queue_order": None,
+        "scheduled_at": None,
+        "post_kind": body.post_kind,
+        "created_at": _now_iso(),
+        "is_selected": True,
+        "selected_at": _now_iso(),
+    }
+    post = save_social_post(post_id, payload)
+    return schemas.SocialPostDraftResponse(post=_coerce_social_draft(post))
 
 
 @router.post("/social.post.queue.add_bulk", response_model=schemas.SocialPostVersionsResponse)
@@ -1756,7 +2058,9 @@ def _coerce_social_draft(p: dict) -> schemas.SocialPostDraft:
         publish_status=str(p.get("publish_status") or p.get("status") or "draft"),
         publish_targets=list(p.get("publish_targets") or ["instagram"]),
         queue_order=p.get("queue_order"),
+        scheduled_at=p.get("scheduled_at"),
         generation_origin=p.get("generation_origin"),
+        post_kind=p.get("post_kind"),
         instagram_post_id=p.get("instagram_post_id") or external.get("instagram"),
         facebook_post_id=p.get("facebook_post_id") or external.get("facebook"),
         instagram_permalink=p.get("instagram_permalink") or external.get("instagram_permalink"),
@@ -2156,8 +2460,25 @@ async def cron_social_publish_scheduled(request: Request, force: bool = False):
         for _ in range(posts_per_day):
             target_post = None
             queued = fetch_scheduled_posts(cid)
-            if queued:
-                target_post = queued[0]
+            due = []
+            undated = []
+            for post in queued:
+                when = post.get("scheduled_at")
+                if when:
+                    try:
+                        due_at = datetime.fromisoformat(str(when).replace("Z", "+00:00"))
+                        if due_at.tzinfo is None:
+                            due_at = due_at.replace(tzinfo=ist_tz)
+                        if due_at <= today:
+                            due.append(post)
+                    except Exception:
+                        undated.append(post)
+                else:
+                    undated.append(post)
+            if due:
+                target_post = due[0]
+            elif undated:
+                target_post = undated[0]
             elif schedule.get("auto_fallback") or schedule.get("facebook_auto_publish"):
                 target_post = fetch_latest_draft_post(cid)
                 if target_post:
@@ -2269,6 +2590,91 @@ async def client_instagram_analytics(
         "interactions_by_content_type": interactions_by_content_type,
         "reels": reels,
         "reel_summary": reel_summary,
+    }
+
+
+@router.post("/client.instagram-analytics.insights")
+async def client_instagram_analytics_insights(
+    body: dict = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    """Generate AI insights for a client's Instagram analytics range."""
+    from datetime import datetime, timedelta, timezone
+
+    from backend.tg.plug.instagram_analytics import (
+        InstagramTokenExpired,
+        clamp_analytics_window,
+        fetch_plug_analytics,
+    )
+    from backend.tg.services.instagram_analytics_insights import (
+        generate_instagram_analytics_insights,
+    )
+
+    body = body or {}
+    client_id = body.get("client_id")
+    client = fetch_client_doc(client_id, username=current_user["username"]) if client_id else None
+    if not client_id or not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    now = datetime.now(timezone.utc)
+    try:
+        if body.get("since") and body.get("until"):
+            since_dt = datetime.strptime(body["since"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            until_dt = datetime.strptime(body["until"], "%Y-%m-%d").replace(
+                tzinfo=timezone.utc, hour=23, minute=59, second=59
+            )
+        else:
+            since_dt = now - timedelta(days=7)
+            until_dt = now
+        since_dt, until_dt = clamp_analytics_window(since_dt, until_dt)
+    except (ValueError, TypeError):
+        since_dt = now - timedelta(days=7)
+        until_dt = now
+
+    conn = get_instagram_connection(client_id)
+    if not (conn and conn.get("access_token") and conn.get("instagram_user_id")):
+        raise HTTPException(status_code=400, detail="Connect Instagram to generate insights.")
+
+    try:
+        conn = await _refresh_instagram_token_if_needed(client_id, conn)
+        payload = await fetch_plug_analytics(
+            ig_id=conn["instagram_user_id"],
+            token=conn["access_token"],
+            since_dt=since_dt,
+            until_dt=until_dt,
+        )
+    except InstagramTokenExpired:
+        raise HTTPException(status_code=401, detail="Instagram token expired. Reconnect Instagram.")
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f"[client.instagram-analytics.insights] Error: {e}", flush=True)
+        raise HTTPException(status_code=502, detail="Could not load Instagram analytics.") from e
+
+    metrics = payload.get("metrics") or {}
+    time_series = payload.get("time_series") or {}
+    follower_rows = time_series.get("follower_count") or []
+    net_follows = sum(int((row or {}).get("value") or 0) for row in follower_rows)
+    if not net_follows:
+        net_follows = int(metrics.get("follows_and_unfollows") or 0)
+
+    insights = generate_instagram_analytics_insights(
+        client=client,
+        account_name=(conn or {}).get("instagram_username") or client.get("name") or client_id,
+        since=since_dt.strftime("%Y-%m-%d"),
+        until=until_dt.strftime("%Y-%m-%d"),
+        metrics=metrics,
+        views_by_follow_type=payload.get("views_by_follow_type"),
+        views_by_content_type=payload.get("views_by_content_type"),
+        interactions_by_content_type=payload.get("interactions_by_content_type"),
+        reel_summary=payload.get("reel_summary"),
+        reels=payload.get("reels") or [],
+        net_follows=net_follows,
+    )
+    return {
+        "since": since_dt.strftime("%Y-%m-%d"),
+        "until": until_dt.strftime("%Y-%m-%d"),
+        "insights": insights,
     }
 
 

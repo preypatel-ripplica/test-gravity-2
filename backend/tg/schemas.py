@@ -474,6 +474,8 @@ class ClientContentPlanMetadataResponse(ClientContentPlanResponse):
 # Social Media Schemas
 class SocialClientRequest(BaseModel):
     client_id: str
+    return_to: Optional[str] = None
+    setup_step: Optional[int] = None
 
 class SocialInstagramMediaRequest(SocialClientRequest):
     limit: int = 30
@@ -498,6 +500,7 @@ class InstagramConfigResponse(BaseModel):
     client_id: str
     app_id: Optional[str] = None
     has_app_secret: bool = False
+    uses_platform_app: bool = False
     redirect_uri: str
     connection: InstagramConnectionSummary
 
@@ -535,6 +538,8 @@ class FacebookConnectionSummary(BaseModel):
 
 class FacebookConfigResponse(BaseModel):
     app_id: Optional[str] = None
+    has_app_secret: bool = False
+    uses_platform_app: bool = False
     redirect_uri: str
     connection: FacebookConnectionSummary
 
@@ -606,6 +611,8 @@ class SocialPostDraftGenerateRequest(BaseModel):
     reference_image_urls: Optional[str] = None
     # Extra metadata for Festive Posts sections so the UI does not parse topic_id.
     generation_origin: Optional[str] = None
+    # Freeform Create Post pipeline: tip | educational | promotional | myth | announcement | other
+    post_kind: Optional[str] = None
 
 class SocialPostVersionsRequest(BaseModel):
     client_id: str
@@ -658,9 +665,11 @@ class SocialPostDraft(BaseModel):
     publish_status: str = "draft"
     publish_targets: List[str] = ["instagram"]
     queue_order: Optional[float] = None
+    scheduled_at: Optional[str] = None
     # Extra metadata for Festive Posts sections so the UI does not parse topic_id.
     # cron-festival = auto column, manual-festival = manual section. 9 AM uses topic_id.
     generation_origin: Optional[str] = None
+    post_kind: Optional[str] = None
     instagram_post_id: Optional[str] = None
     facebook_post_id: Optional[str] = None
     instagram_permalink: Optional[str] = None
@@ -673,6 +682,26 @@ class SocialPostQueueAddRequest(BaseModel):
     post_id: str
     client_id: str
     targets: Optional[List[str]] = ["instagram"]
+    scheduled_at: Optional[str] = None
+
+
+class SocialPostScheduleTimeRequest(BaseModel):
+    client_id: str
+    post_id: str
+    scheduled_at: str
+
+
+class SocialPostManualDraftRequest(BaseModel):
+    """Create a draft from an uploaded image + caption (designer / manual path)."""
+    client_id: str
+    topic_text: str
+    caption: str
+    image_url: str
+    headline: Optional[str] = None
+    subheadline: Optional[str] = None
+    cta: Optional[str] = None
+    post_kind: Optional[str] = None
+    publish_targets: Optional[List[str]] = ["instagram"]
 
 
 class SocialPostQueueAddBulkRequest(BaseModel):

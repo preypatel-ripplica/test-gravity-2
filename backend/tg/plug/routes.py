@@ -269,6 +269,79 @@ async def analytics(
     }
 
 
+@router.post("/analytics.insights")
+async def analytics_insights(
+    body: dict | None = Body(default=None),
+    current: dict = Depends(get_current_creator),
+):
+    """Generate AI insights for the selected Instagram analytics range."""
+    from backend.tg.services.instagram_analytics_insights import (
+        generate_instagram_analytics_insights,
+    )
+
+    fresh = fetch_creator(current["username"]) or current
+    connected = bool(fresh.get("instagram_connected"))
+    if not connected:
+        raise HTTPException(status_code=400, detail="Connect Instagram to generate insights.")
+
+    now = datetime.now(timezone.utc)
+    try:
+        if body and body.get("since") and body.get("until"):
+            since_dt = datetime.strptime(body["since"], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+            until_dt = datetime.strptime(body["until"], "%Y-%m-%d").replace(
+                tzinfo=timezone.utc, hour=23, minute=59, second=59
+            )
+            since_dt, until_dt = clamp_analytics_window(since_dt, until_dt)
+        else:
+            since_dt = now - timedelta(days=7)
+            until_dt = now
+            since_dt, until_dt = clamp_analytics_window(since_dt, until_dt)
+    except (ValueError, TypeError):
+        since_dt = now - timedelta(days=7)
+        until_dt = now
+
+    conn = get_instagram_connection(current["username"])
+    if not (conn and conn.get("access_token") and conn.get("instagram_user_id")):
+        raise HTTPException(status_code=400, detail="Instagram connection is incomplete.")
+
+    try:
+        payload = await fetch_plug_analytics(
+            ig_id=conn["instagram_user_id"],
+            token=conn["access_token"],
+            since_dt=since_dt,
+            until_dt=until_dt,
+        )
+    except Exception as e:
+        print(f"[Analytics insights] Error calling Meta: {e}", flush=True)
+        raise HTTPException(status_code=502, detail="Could not load Instagram analytics.") from e
+
+    metrics = payload.get("metrics") or {}
+    time_series = payload.get("time_series") or {}
+    follower_rows = time_series.get("follower_count") or []
+    net_follows = sum(int((row or {}).get("value") or 0) for row in follower_rows)
+    if not net_follows:
+        net_follows = int(metrics.get("follows_and_unfollows") or 0)
+
+    insights = generate_instagram_analytics_insights(
+        client={"profession": fresh.get("profession") or "creator"},
+        account_name=fresh.get("instagram") or fresh.get("display_name") or current["username"],
+        since=since_dt.strftime("%Y-%m-%d"),
+        until=until_dt.strftime("%Y-%m-%d"),
+        metrics=metrics,
+        views_by_follow_type=payload.get("views_by_follow_type"),
+        views_by_content_type=payload.get("views_by_content_type"),
+        interactions_by_content_type=payload.get("interactions_by_content_type"),
+        reel_summary=payload.get("reel_summary"),
+        reels=payload.get("reels") or [],
+        net_follows=net_follows,
+    )
+    return {
+        "since": since_dt.strftime("%Y-%m-%d"),
+        "until": until_dt.strftime("%Y-%m-%d"),
+        "insights": insights,
+    }
+
+
 def _require_profile_for_search(creator: dict) -> None:
     detail = search_profile_error(creator)
     if detail:

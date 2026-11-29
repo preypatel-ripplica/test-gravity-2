@@ -390,6 +390,19 @@ def test_same_day_scan_is_not_repeated(monkeypatch):
     assert not any("maps" in url for url in calls)
 
 
+def test_long_service_names_are_split_before_google_ads():
+    from backend.tg.services.keyword_research import ads_keywords
+
+    phrases = ads_keywords([
+        "Robotic hysterectomy,Total laparoscopic hysterectomy,Vaginal hysterectomy,laparoscopic myomectomy,delivery & C section",
+        ",dressing",
+    ])
+    assert "Robotic hysterectomy" in phrases
+    assert "delivery & C section" in phrases
+    assert "dressing" in phrases
+    assert all(len(phrase) <= 80 and len(phrase.split()) <= 10 for phrase in phrases)
+
+
 def test_ads_budget_stops_a_second_call_before_fifteen_cents():
     calls = []
 

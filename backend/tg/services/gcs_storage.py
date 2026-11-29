@@ -8,9 +8,15 @@ from google.oauth2 import service_account
 from backend.tg.config import settings
 
 # google.cloud.storage defaults to 120s. Large mp4/mov uploads need longer.
-_LARGE_UPLOAD_DEADLINE = 3600.0
+_LARGE_UPLOAD_DEADLINE = 3 * 60 * 60
 _LARGE_UPLOAD_BYTES = 32 * 1024 * 1024
-_CHUNK_SIZE = 8 * 1024 * 1024
+_CHUNK_SIZE = 32 * 1024 * 1024
+_BROWSER_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "https://plugai.ripplica.com",
+)
+_cors_ready = False
 
 def _get_gcs_client() -> storage.Client:
     """Initialize GCS client using either JSON string from env var or the local credentials file."""
@@ -218,6 +224,106 @@ def bucket_object_path(url: str, *, folder: str) -> str | None:
     if not path.startswith(root + "/") or ".." in path.split("/"):
         return None
     return path
+def _blob(folder: str, filename: str):
+    if not settings.GCS_BUCKET_NAME:
+        raise ValueError("GCS_BUCKET_NAME is not set in config.")
+    client = _get_gcs_client()
+    bucket = client.bucket(settings.GCS_BUCKET_NAME)
+    prefix = f"{folder.strip('/')}/" if folder else ""
+    blob_path = f"{prefix}{filename}"
+    return bucket, bucket.blob(blob_path), blob_path
+
+
+def upload_stream(folder: str, filename: str, stream, size: int, content_type: str) -> str:
+    """Stream a file-like object to GCS without loading it into memory."""
+    from google.api_core import retry as api_retry
+
+    _bucket, blob, blob_path = _blob(folder, filename)
+    blob.chunk_size = _CHUNK_SIZE
+    print(
+        f"[gcs] upload_stream path={blob_path} bytes={size} content_type={content_type}",
+        flush=True,
+    )
+    blob.upload_from_file(
+        stream,
+        size=size,
+        content_type=content_type,
+        timeout=_LARGE_UPLOAD_DEADLINE,
+        retry=api_retry.Retry(deadline=_LARGE_UPLOAD_DEADLINE),
+        checksum=None,
+    )
+    _maybe_make_public(blob, blob_path, content_type)
+    return _public_url(blob, blob_path)
+
+
+def ensure_browser_upload_cors(extra_origin: str = "") -> None:
+    """Allow the browser to PUT a video straight to the bucket."""
+    global _cors_ready
+    if _cors_ready or not settings.GCS_BUCKET_NAME:
+        return
+    origin = str(extra_origin or "").strip()
+    wanted = {row for row in _BROWSER_ORIGINS if row}
+    if origin:
+        wanted.add(origin)
+    try:
+        client = _get_gcs_client()
+        bucket = client.bucket(settings.GCS_BUCKET_NAME)
+        bucket.reload()
+        rules = list(bucket.cors or [])
+        covered = set()
+        for rule in rules:
+            for item in rule.get("origin") or []:
+                covered.add(item)
+        missing = sorted(wanted - covered)
+        if missing:
+            rules.append(
+                {
+                    "origin": missing,
+                    "method": ["GET", "HEAD", "PUT", "POST", "OPTIONS"],
+                    "responseHeader": [
+                        "Content-Type",
+                        "Content-Length",
+                        "Content-Range",
+                        "Range",
+                        "ETag",
+                        "Location",
+                    ],
+                    "maxAgeSeconds": 3600,
+                }
+            )
+            bucket.cors = rules
+            bucket.patch()
+            print(f"[gcs] browser upload CORS added for {', '.join(missing)}", flush=True)
+        _cors_ready = True
+    except Exception as exc:  # noqa: BLE001
+        print(f"[gcs] could not update bucket CORS: {exc}", flush=True)
+
+
+def start_resumable_upload(folder: str, filename: str, content_type: str, size: int, origin: str = "") -> str:
+    """Return a session URL the browser can PUT the file to."""
+    ensure_browser_upload_cors(origin)
+    _bucket, blob, blob_path = _blob(folder, filename)
+    blob.chunk_size = _CHUNK_SIZE
+    print(
+        f"[gcs] resumable session path={blob_path} bytes={size} origin={origin or '-'}",
+        flush=True,
+    )
+    return blob.create_resumable_upload_session(
+        content_type=content_type or "application/octet-stream",
+        size=size,
+        origin=origin or None,
+        checksum=None,
+        timeout=_LARGE_UPLOAD_DEADLINE,
+    )
+
+
+def blob_public_url(folder: str, filename: str) -> str:
+    _bucket, blob, blob_path = _blob(folder, filename)
+    blob.reload()
+    if blob.size is None:
+        raise FileNotFoundError(blob_path)
+    _maybe_make_public(blob, blob_path, blob.content_type or "")
+    return _public_url(blob, blob_path)
 
 
 def delete_file(blob_path: str) -> None:

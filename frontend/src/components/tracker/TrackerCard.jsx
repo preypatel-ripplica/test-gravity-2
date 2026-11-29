@@ -6,6 +6,7 @@ import TrackerNotes from './TrackerNotes'
 import TrackerPublishVideo from './TrackerPublishVideo'
 import TrackerScriptSlot from './TrackerScriptSlot'
 import TrackerStaticGenerate from './TrackerStaticGenerate'
+import TrackerAudioPlayer from './TrackerAudioPlayer'
 import TrackerYtMetadata from './TrackerYtMetadata'
 import { presentationFromClient } from '../../hooks/useClientPresentation'
 import {
@@ -90,23 +91,144 @@ function PaidAdsSteps({ card, onChange }) {
 
 const VIDEO_ACCEPT = 'video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm'
 
+function playableVideoUrl(value) {
+  const url = String(value || '').trim()
+  if (!/^https?:/i.test(url)) return ''
+  if (/drive\.google\.com|docs\.google\.com/i.test(url)) return ''
+  return url
+}
+
+function saveBlob(blob, filename) {
+  const objectUrl = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = objectUrl
+  link.download = filename || 'voice.webm'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  URL.revokeObjectURL(objectUrl)
+}
+
+function VoiceAssetRow({ card, weekContext }) {
+  const audio = String(card.assets?.audio_url || '').trim()
+  const video = String(card.assets?.video_url || '').trim()
+  const requestNote = String(card.voice_request?.message || '').trim()
+  const [busy, setBusy] = useState(false)
+  const [downloading, setDownloading] = useState(false)
+  const [asking, setAsking] = useState(false)
+  const [note, setNote] = useState('')
+  const { token, clientId, year, month, week, toast, onWeekUpdate } = weekContext || {}
+
+  async function downloadVoice() {
+    if (!token || !clientId || downloading) return
+    setDownloading(true)
+    try {
+      const file = await api.downloadVoiceRecording(token, {
+        clientId, year, month, week, cardId: card.id,
+      })
+      saveBlob(file.blob, file.filename)
+    } catch (err) {
+      toast(err.message, 'error')
+    } finally {
+      setDownloading(false)
+    }
+  }
+
+  async function requestAgain(event) {
+    event.preventDefault()
+    const message = note.trim()
+    if (!token || !clientId || busy || !message) return
+    setBusy(true)
+    try {
+      const result = await api.requestVoiceAgain(token, {
+        clientId, year, month, week, cardId: card.id, message,
+      })
+      onWeekUpdate?.(result)
+      setAsking(false)
+      setNote('')
+      toast('Asked for a new recording', 'success')
+    } catch (err) {
+      toast(err.message, 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="tracker-voice-block" data-tracker-section="audio">
+      <div className="tracker-asset-row is-video">
+        <span className="tracker-kicker">Voice recording</span>
+        <div className="tracker-asset-preview">
+          {audio ? (
+            <TrackerAudioPlayer src={audio} />
+          ) : (
+            <em>
+              {requestNote
+                ? `Asked for a new recording. ${requestNote}`
+                : 'Waiting for the voice recording.'}
+            </em>
+          )}
+        </div>
+        {audio ? (
+          <div className="tracker-asset-actions">
+            <button type="button" className="btn btn-secondary btn-sm" disabled={downloading} onClick={downloadVoice}>
+              {downloading ? 'Downloading…' : 'Download'}
+            </button>
+            {video || asking ? null : (
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setAsking(true)}>
+                Request again
+              </button>
+            )}
+          </div>
+        ) : null}
+      </div>
+      {asking ? (
+        <form className="tracker-voice-request" onSubmit={requestAgain}>
+          <input
+            className="form-control"
+            value={note}
+            placeholder="Why is a new recording needed?"
+            maxLength={500}
+            onChange={(event) => setNote(event.target.value)}
+          />
+          <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !note.trim()}>
+            {busy ? 'Sending…' : 'Send'}
+          </button>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setAsking(false); setNote('') }}>
+            Cancel
+          </button>
+        </form>
+      ) : null}
+    </div>
+  )
+}
+
 function VideoAssetRow({ card, value, onSave, weekContext }) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(value || '')
   const [uploading, setUploading] = useState(false)
+  const [progress, setProgress] = useState(0)
+  const [sharing, setSharing] = useState(false)
   const fileRef = useRef(null)
   const { token, clientId, year, month, week, toast, onWeekUpdate } = weekContext || {}
+  const playable = playableVideoUrl(value)
+  const reviewState = String(card.review_state || '')
+  const comments = Array.isArray(card.review_comments) ? card.review_comments : []
 
   async function handleUpload(event) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file || !token || !clientId) return
+    if (file.size > 5 * 1024 * 1024 * 1024) {
+      toast('File is larger than 5 GB.', 'error')
+      return
+    }
     setUploading(true)
+    setProgress(0)
     try {
       const result = await api.uploadWeeklyTrackerFile(
         token,
         { clientId, year, month, week, cardId: card.id, target: 'video_url' },
         file,
+        setProgress,
       )
       if (onWeekUpdate) onWeekUpdate(result)
       else if (result.file?.url) onSave(result.file.url)
@@ -115,41 +237,73 @@ function VideoAssetRow({ card, value, onSave, weekContext }) {
       toast(err.message, 'error')
     } finally {
       setUploading(false)
+      setProgress(0)
     }
   }
 
-  if (uploading) {
-    return (
-      <div className="tracker-asset-row is-video is-uploading" data-tracker-section="video">
-        <span className="tracker-kicker">Video for the {audienceNoun(weekContext)}</span>
-        <em><i className="fa-solid fa-spinner fa-spin" /> Uploading…</em>
-      </div>
-    )
+  async function shareVideo() {
+    if (!token || !clientId || sharing) return
+    setSharing(true)
+    try {
+      const result = await api.shareTrackerVideo(token, {
+        clientId, year, month, week, cardId: card.id,
+      })
+      onWeekUpdate?.(result)
+      toast(reviewState === 'changes' ? 'Shared again' : 'Shared with the client', 'success')
+    } catch (err) {
+      toast(err.message, 'error')
+    } finally {
+      setSharing(false)
+    }
   }
 
-  if (editing) {
-    return (
-      <div className="tracker-asset-row is-editing" data-tracker-section="video">
-        <span className="tracker-kicker">Video for the {audienceNoun(weekContext)}</span>
-        <input className="form-control" autoFocus value={draft} placeholder="Paste Drive URL" onChange={(e) => setDraft(e.target.value)} />
-        <button type="button" className="btn btn-primary btn-sm" onClick={() => { onSave(draft.trim()); setEditing(false) }}>Save</button>
-        <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(value || ''); setEditing(false) }}>Cancel</button>
-      </div>
-    )
-  }
+  const canShare = Boolean(playable) && reviewState !== 'shared' && reviewState !== 'approved'
+  const showReview = reviewState === 'changes' || reviewState === 'shared' || reviewState === 'approved' || comments.length > 0
 
   return (
-    <div className="tracker-asset-row is-video" data-tracker-section="video">
-      <span className="tracker-kicker">Video for the {audienceNoun(weekContext)}</span>
-      <em>{value || 'Not added yet — paste a link or upload'}</em>
-      <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(value || ''); setEditing(true) }}>
-        Paste link
-      </button>
-      <button type="button" className="btn btn-primary btn-sm" onClick={() => fileRef.current?.click()}>
-        Upload from computer
-      </button>
-      <input ref={fileRef} type="file" accept={VIDEO_ACCEPT} hidden onChange={handleUpload} />
-    </div>
+    <>
+      <div className="tracker-asset-row is-video" data-tracker-section="video">
+        <span className="tracker-kicker">Video file</span>
+        <div className="tracker-asset-preview">
+          {uploading ? (
+            <div className="tracker-upload">
+              <div className="tracker-upload-bar" aria-hidden="true">
+                <span style={{ width: `${progress}%` }} />
+              </div>
+              <em>Uploading {progress}%</em>
+            </div>
+          ) : playable ? (
+            <video className="tracker-review-player" src={playable} controls preload="metadata" />
+          ) : (
+            <em>{value ? 'This link cannot play in the app. Upload the video file.' : 'Upload the video file. It is stored in the bucket, not Drive.'}</em>
+          )}
+        </div>
+        <div className="tracker-asset-actions">
+          <button type="button" className="btn btn-secondary btn-sm" disabled={uploading} onClick={() => fileRef.current?.click()}>
+            Upload video
+          </button>
+          {canShare ? (
+            <button type="button" className="btn btn-primary btn-sm" disabled={uploading || sharing} onClick={shareVideo}>
+              {sharing ? 'Sharing…' : reviewState === 'changes' ? 'Share again' : 'Share with doctor'}
+            </button>
+          ) : null}
+        </div>
+        <input ref={fileRef} type="file" accept={VIDEO_ACCEPT} hidden onChange={handleUpload} />
+      </div>
+      {showReview ? (
+        <div className="tracker-change-request">
+          <span className="tracker-kicker">
+            {reviewState === 'changes' ? 'Changes requested' : reviewState === 'approved' ? 'Approved' : 'Client review'}
+          </span>
+          {reviewState === 'changes' ? (
+            <p>The client asked for changes. The notes are below. Upload the new cut, then share it again.</p>
+          ) : null}
+          {reviewState === 'shared' ? <p>Shared with the client. Their comments will show here.</p> : null}
+          {reviewState === 'approved' ? <p>The client approved this video.</p> : null}
+          <ReviewCommentList comments={comments} />
+        </div>
+      ) : null}
+    </>
   )
 }
 
@@ -185,6 +339,28 @@ function StageTick({ done }) {
     <span className={`tracker-stage-tick${done ? ' is-done' : ''}`} aria-label={done ? 'Completed' : 'Not completed'}>
       <i className="fa-solid fa-check" aria-hidden="true" />
     </span>
+  )
+}
+
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0))
+  const mins = Math.floor(total / 60)
+  const secs = total % 60
+  return `${mins}:${String(secs).padStart(2, '0')}`
+}
+
+function ReviewCommentList({ comments }) {
+  const rows = Array.isArray(comments) ? comments : []
+  if (!rows.length) return null
+  return (
+    <ul className="client-review-list">
+      {rows.map((row) => (
+        <li key={row.id}>
+          <strong>{formatClock(row.timestamp_seconds)}</strong>
+          <span>{row.text}</span>
+        </li>
+      ))}
+    </ul>
   )
 }
 
@@ -564,7 +740,7 @@ export default function TrackerCard({
     } else if (tab === 'video_edited') {
       body = (
         <>
-          <p className="tracker-hint">Adding a video marks Audio received and Video edited.</p>
+          <p className="tracker-hint">Upload the cut, then share it so the client can review it.</p>
           <VideoAssetRow
             card={card}
             value={card.assets?.video_url}
@@ -575,16 +751,19 @@ export default function TrackerCard({
       )
     } else if (tab === 'shared_with_doctor') {
       body = (
-        <TrackerNotes
-          title={`From the ${audienceNoun(weekContext)}`}
-          hint={`Photos or files the ${audienceNoun(weekContext)} gave us for this one.`}
-          section="doctor"
-          card={card}
-          languages={languages}
-          weekContext={weekContext}
-          onWeekUpdate={weekContext.onWeekUpdate}
-          showDoctorFiles
-        />
+        <>
+          <ReviewCommentList comments={card.review_comments} />
+          <TrackerNotes
+            title={`From the ${audienceNoun(weekContext)}`}
+            hint={`Photos or files the ${audienceNoun(weekContext)} gave us for this one.`}
+            section="doctor"
+            card={card}
+            languages={languages}
+            weekContext={weekContext}
+            onWeekUpdate={weekContext.onWeekUpdate}
+            showDoctorFiles
+          />
+        </>
       )
     } else if (tab === 'posted') {
       body = (
@@ -672,6 +851,7 @@ export default function TrackerCard({
           <span className={`tracker-pill ${TYPE_PILL[card.type]}`}>{TYPE_LABELS[card.type]}</span>
           <strong className="tracker-collapsed-title">{card.title || 'Untitled'}</strong>
           <StatusBadge card={card} weekContext={weekContext} />
+          {card.review_state === 'changes' ? <span className="tracker-pill tracker-pill-blue">Changes requested</span> : null}
           {hasDelayProof(card, weekContext?.delayProofRequired) ? <span className="tracker-pill tracker-pill-delay">Delay noted</span> : null}
           <span className="tracker-icon-btn" data-tip="Expand" aria-hidden="true">
             <i className="fa-solid fa-chevron-down" />
@@ -694,6 +874,7 @@ export default function TrackerCard({
       >
         <span className={`tracker-pill ${TYPE_PILL[card.type]}`}>{TYPE_LABELS[card.type]}</span>
         <StatusBadge card={card} weekContext={weekContext} />
+        {card.review_state === 'changes' ? <span className="tracker-pill tracker-pill-blue">Changes requested</span> : null}
         <input
           className="tracker-title-input"
           value={card.title || ''}
@@ -754,6 +935,11 @@ export default function TrackerCard({
             </div>
           </>
         )}
+        {isVideoCard(card.type) ? (
+          <div className="tracker-asset-list">
+            <VoiceAssetRow card={card} weekContext={weekContext} />
+          </div>
+        ) : null}
         {useVideoTabs ? renderVideoPanel() : null}
         {isVideoCard(card.type) && !useVideoTabs && (
           <div className="tracker-asset-list">

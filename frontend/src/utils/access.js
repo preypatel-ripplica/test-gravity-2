@@ -3,7 +3,6 @@ export const DOMAINS = {
   VIDEOS: 'videos',
   SOCIALMEDIA: 'socialmedia',
   WEBSITE: 'website',
-  WHATSAPPBOT: 'whatsappbot',
 }
 
 /** Domains that unlock the weekly tracker (and which card types they own). */
@@ -20,7 +19,7 @@ export const CARD_TYPE_DOMAIN = {
 export function clientDomains(client) {
   if (!client) return []
   if (client.is_owner) {
-    return [DOMAINS.VIDEOS, DOMAINS.SOCIALMEDIA, DOMAINS.WEBSITE, DOMAINS.WHATSAPPBOT]
+    return [DOMAINS.VIDEOS, DOMAINS.SOCIALMEDIA, DOMAINS.WEBSITE]
   }
   return Array.isArray(client.domains) ? client.domains : []
 }
