@@ -13,6 +13,7 @@ MAX_REELS = 40
 REEL_PAGE_LIMIT = 50
 INSIGHTS_SEMAPHORE = 8
 GRAPH_TIMEOUT = 30.0
+DEFAULT_GRAPH = "https://graph.instagram.com"
 # Live Graph probes returned distinct totals through a full calendar year.
 MAX_ANALYTICS_DAYS = 366
 
@@ -232,8 +233,10 @@ async def _account_totals(
     token: str,
     since_ts: int,
     until_ts: int,
+    *,
+    api_base: str = DEFAULT_GRAPH,
 ) -> tuple[dict[str, int], dict[str, list[dict]]]:
-    base = f"https://graph.instagram.com/{ig_id}/insights"
+    base = f"{api_base}/{ig_id}/insights"
     ts_status, ts_payload, ts_err = await _get_json(
         client,
         base,
@@ -302,10 +305,11 @@ async def _breakdown_call(
     breakdown: str,
     since_ts: int,
     until_ts: int,
+    api_base: str = DEFAULT_GRAPH,
 ) -> dict[str, int]:
     status, payload, _ = await _get_json(
         client,
-        f"https://graph.instagram.com/{ig_id}/insights",
+        f"{api_base}/{ig_id}/insights",
         {
             "metric": metric,
             "period": "day",
@@ -328,6 +332,8 @@ async def _list_reels_in_range(
     token: str,
     since_dt: datetime,
     until_dt: datetime,
+    *,
+    api_base: str = DEFAULT_GRAPH,
 ) -> list[dict]:
     reels: list[dict] = []
     after: str | None = None
@@ -344,7 +350,7 @@ async def _list_reels_in_range(
             params["after"] = after
         status, payload, _ = await _get_json(
             client,
-            f"https://graph.instagram.com/{ig_id}/media",
+            f"{api_base}/{ig_id}/media",
             params,
         )
         if status != 200 or not isinstance(payload, dict):
@@ -423,12 +429,14 @@ async def _reel_insights(
     media: dict,
     token: str,
     semaphore: asyncio.Semaphore,
+    *,
+    api_base: str = DEFAULT_GRAPH,
 ) -> dict:
     media_id = media.get("id") or ""
     async with semaphore:
         eng_status, eng_payload, _ = await _get_json(
             client,
-            f"https://graph.instagram.com/{media_id}/insights",
+            f"{api_base}/{media_id}/insights",
             {
                 "metric": REEL_ENGAGEMENT_METRICS,
                 "period": "lifetime",
@@ -437,7 +445,7 @@ async def _reel_insights(
         )
         watch_status, watch_payload, _ = await _get_json(
             client,
-            f"https://graph.instagram.com/{media_id}/insights",
+            f"{api_base}/{media_id}/insights",
             {
                 "metric": REEL_WATCH_METRICS,
                 "period": "lifetime",
@@ -459,6 +467,7 @@ async def fetch_plug_analytics(
     token: str,
     since_dt: datetime,
     until_dt: datetime,
+    api_base: str = DEFAULT_GRAPH,
 ) -> dict[str, Any]:
     since_ts = int(since_dt.timestamp())
     until_ts = int(until_dt.timestamp())
@@ -478,7 +487,7 @@ async def fetch_plug_analytics(
     }
     async with httpx.AsyncClient(timeout=GRAPH_TIMEOUT) as client:
         metrics, time_series = await _account_totals(
-            client, ig_id, token, since_ts, until_ts
+            client, ig_id, token, since_ts, until_ts, api_base=api_base
         )
         views_follow_raw, views_content_raw, interactions_raw, media_rows = (
             await asyncio.gather(
@@ -490,6 +499,7 @@ async def fetch_plug_analytics(
                     breakdown="follow_type",
                     since_ts=since_ts,
                     until_ts=until_ts,
+                    api_base=api_base,
                 ),
                 _breakdown_call(
                     client,
@@ -499,6 +509,7 @@ async def fetch_plug_analytics(
                     breakdown="media_product_type",
                     since_ts=since_ts,
                     until_ts=until_ts,
+                    api_base=api_base,
                 ),
                 _breakdown_call(
                     client,
@@ -508,15 +519,21 @@ async def fetch_plug_analytics(
                     breakdown="media_product_type",
                     since_ts=since_ts,
                     until_ts=until_ts,
+                    api_base=api_base,
                 ),
-                _list_reels_in_range(client, ig_id, token, since_dt, until_dt),
+                _list_reels_in_range(
+                    client, ig_id, token, since_dt, until_dt, api_base=api_base
+                ),
             )
         )
         semaphore = asyncio.Semaphore(INSIGHTS_SEMAPHORE)
         reels = []
         if media_rows:
             reels = await asyncio.gather(
-                *[_reel_insights(client, row, token, semaphore) for row in media_rows]
+                *[
+                    _reel_insights(client, row, token, semaphore, api_base=api_base)
+                    for row in media_rows
+                ]
             )
             reels = [r for r in reels if r.get("id")]
             reels.sort(key=lambda r: int(r.get("views") or 0), reverse=True)

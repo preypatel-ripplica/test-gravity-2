@@ -224,11 +224,14 @@ async def analytics(
         conn = get_instagram_connection(current["username"])
         if conn and conn.get("access_token") and conn.get("instagram_user_id"):
             try:
+                from backend.tg.services.instagram_graph import ig_graph_base
+
                 payload = await fetch_plug_analytics(
                     ig_id=conn["instagram_user_id"],
                     token=conn["access_token"],
                     since_dt=since_dt,
                     until_dt=until_dt,
+                    api_base=ig_graph_base(conn),
                 )
                 metrics = payload.get("metrics")
                 time_series = payload.get("time_series")
@@ -305,11 +308,14 @@ async def analytics_insights(
         raise HTTPException(status_code=400, detail="Instagram connection is incomplete.")
 
     try:
+        from backend.tg.services.instagram_graph import ig_graph_base
+
         payload = await fetch_plug_analytics(
             ig_id=conn["instagram_user_id"],
             token=conn["access_token"],
             since_dt=since_dt,
             until_dt=until_dt,
+            api_base=ig_graph_base(conn),
         )
     except Exception as e:
         print(f"[Analytics insights] Error calling Meta: {e}", flush=True)

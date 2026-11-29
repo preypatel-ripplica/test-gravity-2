@@ -51,6 +51,11 @@ from backend.tg.database import (
     save_social_post,
 )
 from backend.tg.services.gcs_storage import upload_bytes, delete_file
+from backend.tg.services.instagram_graph import (
+    connection_uses_unified,
+    ig_graph_base,
+    ig_graph_url,
+)
 from backend.tg.services.youtube_api import IG_CAPTION_MAX, fit_social_caption
 
 router = APIRouter(tags=["social"])
@@ -409,6 +414,9 @@ async def _refresh_instagram_token_if_needed(client_id: str, connection: dict) -
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Instagram token expired. Reconnect Instagram from Social Media → Instagram Connection.",
         )
+    # Unified Login tokens are Business Integration System User tokens — no IG refresh endpoint.
+    if connection_uses_unified(connection):
+        return connection
     if expires_at - now > timedelta(days=7):
         return connection
     if issued_at and now - issued_at < timedelta(hours=24):
@@ -475,7 +483,7 @@ async def _fetch_instagram_media(client_id: str, limit: int = 12, after: str = N
                     params["after"] = next_cursor
                     
                 response = await client.get(
-                    f"https://graph.instagram.com/{ig_user_id}/media",
+                    ig_graph_url(connection, f"/{ig_user_id}/media"),
                     params=params,
                 )
                 response.raise_for_status()
@@ -715,6 +723,23 @@ def _plug_meta_app_secret() -> str:
     return (os.getenv("PLUG_META_APP_SECRET") or os.getenv("META_APP_SECRET") or "").strip()
 
 
+def _ig_config_id() -> str:
+    return (os.getenv("PLUG_META_IG_CONFIG_ID") or getattr(settings, "PLUG_META_IG_CONFIG_ID", "") or "").strip()
+
+
+def _fb_config_id() -> str:
+    return (os.getenv("PLUG_META_FB_CONFIG_ID") or getattr(settings, "PLUG_META_FB_CONFIG_ID", "") or "").strip()
+
+
+def _meta_graph_version() -> str:
+    return (
+        os.getenv("META_GRAPH_VERSION")
+        or getattr(settings, "META_GRAPH_VERSION", "")
+        or settings.INSTAGRAM_GRAPH_VERSION
+        or "v21.0"
+    ).strip() or "v21.0"
+
+
 def _platform_app(config: dict | None) -> dict:
     """A client's saved Meta app wins. Otherwise use the Plug app."""
     config = config or {}
@@ -776,6 +801,7 @@ def instagram_connect_url(
             detail="Instagram app credentials are not configured. Set PLUG_META_APP_ID and PLUG_META_APP_SECRET, or save this client's App ID and Secret.",
         )
 
+    config_id = _ig_config_id()
     state = str(uuid.uuid4())
     save_instagram_oauth_state(
         state,
@@ -783,18 +809,31 @@ def instagram_connect_url(
             "client_id": body.client_id,
             "username": current_user["username"],
             "created_at": _now_iso(),
+            "login_type": "unified" if config_id else "instagram",
             **_oauth_return_payload(body),
         },
     )
-    params = {
-        "client_id": config["app_id"],
-        "redirect_uri": settings.INSTAGRAM_REDIRECT_URI,
-        "state": state,
-        "scope": settings.INSTAGRAM_OAUTH_SCOPES,
-        "response_type": "code",
-        "force_reauth": "true",
-    }
-    url = f"https://www.instagram.com/oauth/authorize?{urlencode(params)}"
+    if config_id:
+        # Unified Login (Facebook Login for Business) — required for new Meta apps.
+        params = {
+            "client_id": config["app_id"],
+            "config_id": config_id,
+            "redirect_uri": settings.INSTAGRAM_REDIRECT_URI,
+            "state": state,
+            "response_type": "code",
+            "prompt": "login",
+        }
+        url = f"https://www.facebook.com/dialog/oauth?{urlencode(params)}"
+    else:
+        params = {
+            "client_id": config["app_id"],
+            "redirect_uri": settings.INSTAGRAM_REDIRECT_URI,
+            "state": state,
+            "scope": settings.INSTAGRAM_OAUTH_SCOPES,
+            "response_type": "code",
+            "force_reauth": "true",
+        }
+        url = f"https://www.instagram.com/oauth/authorize?{urlencode(params)}"
     return schemas.InstagramConnectUrlResponse(authorization_url=url, state=state)
 
 
@@ -824,67 +863,131 @@ async def instagram_callback(
             state_row=state_row,
         )
 
+    login_type = str(state_row.get("login_type") or "").strip().lower()
+    use_unified = login_type == "unified" or bool(_ig_config_id())
     try:
         async with httpx.AsyncClient(timeout=30.0) as client:
-            short_resp = await client.post(
-                "https://api.instagram.com/oauth/access_token",
-                data={
-                    "client_id": config["app_id"],
-                    "client_secret": config["app_secret"],
-                    "grant_type": "authorization_code",
-                    "redirect_uri": settings.INSTAGRAM_REDIRECT_URI,
-                    "code": code,
-                },
-            )
-            short_resp.raise_for_status()
-            short_data = short_resp.json()
-            short_token = short_data.get("access_token")
-            if not short_token:
-                raise ValueError("Instagram did not return a short-lived access token")
+            if use_unified:
+                version = _meta_graph_version()
+                token_resp = await client.get(
+                    f"https://graph.facebook.com/{version}/oauth/access_token",
+                    params={
+                        "client_id": config["app_id"],
+                        "client_secret": config["app_secret"],
+                        "redirect_uri": settings.INSTAGRAM_REDIRECT_URI,
+                        "code": code,
+                    },
+                )
+                token_resp.raise_for_status()
+                token_data = token_resp.json()
+                access_token = token_data.get("access_token")
+                if not access_token:
+                    raise ValueError("Meta did not return an access token for Unified Login")
 
-            long_resp = await client.get(
-                "https://graph.instagram.com/access_token",
-                params={
-                    "grant_type": "ig_exchange_token",
-                    "client_secret": config["app_secret"],
-                    "access_token": short_token,
-                },
-            )
-            long_resp.raise_for_status()
-            long_data = long_resp.json()
-            access_token = long_data.get("access_token")
-            if not access_token:
-                raise ValueError("Instagram did not return a long-lived access token")
+                biz_resp = await client.get(
+                    f"https://graph.facebook.com/{version}/me",
+                    params={
+                        "fields": "client_business_id",
+                        "access_token": access_token,
+                    },
+                )
+                biz_resp.raise_for_status()
+                biz_payload = biz_resp.json()
+                biz_data = biz_payload if isinstance(biz_payload, dict) else {}
 
-            account_resp = await client.get(
-                "https://graph.instagram.com/me",
-                params={
-                    "access_token": access_token,
-                    "fields": "id,username,account_type",
-                },
-            )
-            account_resp.raise_for_status()
-            account = account_resp.json()
+                accounts_resp = await client.get(
+                    f"https://graph.facebook.com/{version}/me/assigned_instagram_accounts",
+                    params={
+                        "fields": "id,username",
+                        "access_token": access_token,
+                    },
+                )
+                accounts_resp.raise_for_status()
+                accounts = (accounts_resp.json() or {}).get("data") or []
+                if not accounts:
+                    raise ValueError("No Instagram professional account was shared with Plug")
+                account = accounts[0]
+                now = datetime.now(timezone.utc)
+                expires_in = int(token_data.get("expires_in") or 5184000)
+                expires_at = (now + timedelta(seconds=expires_in)).isoformat()
+                save_instagram_connection(
+                    client_id,
+                    {
+                        "username": username,
+                        "login_type": "unified",
+                        "client_business_id": biz_data.get("client_business_id"),
+                        "instagram_user_id": account.get("id") or "",
+                        "instagram_username": account.get("username"),
+                        "account_type": "BUSINESS",
+                        "access_token": access_token,
+                        "token_type": token_data.get("token_type") or "bearer",
+                        "token_issued_at": now.isoformat(),
+                        "token_expires_at": expires_at,
+                        "connected_at": now.isoformat(),
+                        "permissions": token_data.get("permissions") or [],
+                    },
+                )
+            else:
+                short_resp = await client.post(
+                    "https://api.instagram.com/oauth/access_token",
+                    data={
+                        "client_id": config["app_id"],
+                        "client_secret": config["app_secret"],
+                        "grant_type": "authorization_code",
+                        "redirect_uri": settings.INSTAGRAM_REDIRECT_URI,
+                        "code": code,
+                    },
+                )
+                short_resp.raise_for_status()
+                short_data = short_resp.json()
+                short_token = short_data.get("access_token")
+                if not short_token:
+                    raise ValueError("Instagram did not return a short-lived access token")
 
-        now = datetime.now(timezone.utc)
-        expires_in = int(long_data.get("expires_in") or 5184000)
-        expires_at = (now + timedelta(seconds=expires_in)).isoformat()
+                long_resp = await client.get(
+                    "https://graph.instagram.com/access_token",
+                    params={
+                        "grant_type": "ig_exchange_token",
+                        "client_secret": config["app_secret"],
+                        "access_token": short_token,
+                    },
+                )
+                long_resp.raise_for_status()
+                long_data = long_resp.json()
+                access_token = long_data.get("access_token")
+                if not access_token:
+                    raise ValueError("Instagram did not return a long-lived access token")
 
-        save_instagram_connection(
-            client_id,
-            {
-                "username": username,
-                "instagram_user_id": account.get("id") or str(short_data.get("user_id") or ""),
-                "instagram_username": account.get("username"),
-                "account_type": account.get("account_type"),
-                "access_token": access_token,
-                "token_type": long_data.get("token_type") or "bearer",
-                "token_issued_at": now.isoformat(),
-                "token_expires_at": expires_at,
-                "connected_at": now.isoformat(),
-                "permissions": short_data.get("permissions") or [],
-            },
-        )
+                account_resp = await client.get(
+                    "https://graph.instagram.com/me",
+                    params={
+                        "access_token": access_token,
+                        "fields": "id,username,account_type",
+                    },
+                )
+                account_resp.raise_for_status()
+                account = account_resp.json()
+
+                now = datetime.now(timezone.utc)
+                expires_in = int(long_data.get("expires_in") or 5184000)
+                expires_at = (now + timedelta(seconds=expires_in)).isoformat()
+
+                save_instagram_connection(
+                    client_id,
+                    {
+                        "username": username,
+                        "login_type": "instagram",
+                        "instagram_user_id": account.get("id") or str(short_data.get("user_id") or ""),
+                        "instagram_username": account.get("username"),
+                        "account_type": account.get("account_type"),
+                        "access_token": access_token,
+                        "token_type": long_data.get("token_type") or "bearer",
+                        "token_issued_at": now.isoformat(),
+                        "token_expires_at": expires_at,
+                        "connected_at": now.isoformat(),
+                        "permissions": short_data.get("permissions") or [],
+                    },
+                )
         if state_row.get("app_context") == "plug":
             from backend.tg.plug.database import update_creator
             update_creator(username, instagram_connected=True)
@@ -975,14 +1078,20 @@ def facebook_connect_url(
             **_oauth_return_payload(body),
         },
     )
+    config_id = _fb_config_id()
     params = {
         "client_id": config["app_id"],
         "redirect_uri": settings.FACEBOOK_REDIRECT_URI,
         "state": state,
-        "scope": settings.FACEBOOK_OAUTH_SCOPES,
         "response_type": "code",
     }
-    url = f"https://www.facebook.com/v18.0/dialog/oauth?{urlencode(params)}"
+    if config_id:
+        params["config_id"] = config_id
+        params["prompt"] = "login"
+    else:
+        params["scope"] = settings.FACEBOOK_OAUTH_SCOPES
+    version = _meta_graph_version()
+    url = f"https://www.facebook.com/{version}/dialog/oauth?{urlencode(params)}"
     return schemas.FacebookConnectUrlResponse(authorization_url=url, state=state)
 
 
@@ -1597,6 +1706,7 @@ async def _wait_instagram_container_ready(
     creation_id: str,
     access_token: str,
     *,
+    connection: dict | None = None,
     timeout_sec: float = 180,
 ) -> None:
     """Poll the media container until Instagram finishes processing (same as reels)."""
@@ -1606,7 +1716,7 @@ async def _wait_instagram_container_ready(
     last_body = ""
     while time.time() < deadline:
         resp = await http_client.get(
-            f"https://graph.instagram.com/{creation_id}",
+            ig_graph_url(connection, f"/{creation_id}"),
             params={"fields": "status_code,status", "access_token": access_token},
             timeout=30.0,
         )
@@ -1627,14 +1737,20 @@ async def _wait_instagram_container_ready(
     )
 
 
-async def _instagram_permalink(http_client, ig_post_id: str, access_token: str) -> str:
+async def _instagram_permalink(
+    http_client,
+    ig_post_id: str,
+    access_token: str,
+    *,
+    connection: dict | None = None,
+) -> str:
     """Instagram often needs a moment after media_publish before permalink is readable."""
     if not ig_post_id:
         return ""
     last_body = ""
     for attempt in range(12):
         resp = await http_client.get(
-            f"https://graph.instagram.com/{ig_post_id}",
+            ig_graph_url(connection, f"/{ig_post_id}"),
             params={"fields": "permalink", "access_token": access_token},
             timeout=30.0,
         )
@@ -1722,7 +1838,7 @@ async def social_post_publish(
             ig_user_id = conn["instagram_user_id"]
             
             media_resp = await http_client.post(
-                f"https://graph.instagram.com/{ig_user_id}/media",
+                ig_graph_url(conn, f"/{ig_user_id}/media"),
                 data={
                     "image_url": full_image_url,
                     "caption": body.caption,
@@ -1741,12 +1857,14 @@ async def social_post_publish(
             if not creation_id:
                 raise HTTPException(status_code=502, detail="Instagram media upload failed: No creation ID returned.")
 
-            await _wait_instagram_container_ready(http_client, creation_id, access_token)
+            await _wait_instagram_container_ready(
+                http_client, creation_id, access_token, connection=conn
+            )
 
             max_retries = 3
             for attempt in range(max_retries):
                 publish_resp = await http_client.post(
-                    f"https://graph.instagram.com/{ig_user_id}/media_publish",
+                    ig_graph_url(conn, f"/{ig_user_id}/media_publish"),
                     data={
                         "creation_id": creation_id,
                         "access_token": access_token,
@@ -1768,7 +1886,9 @@ async def social_post_publish(
                 raise HTTPException(status_code=502, detail=f"Instagram publish failed: {publish_resp.text[:500]}")
             ig_post_id = publish_resp.json().get("id")
             if ig_post_id:
-                ig_permalink = await _instagram_permalink(http_client, ig_post_id, access_token)
+                ig_permalink = await _instagram_permalink(
+                    http_client, ig_post_id, access_token, connection=conn
+                )
 
         if "facebook" in body.targets:
             fb_conn = get_facebook_connection(body.client_id)
@@ -2294,7 +2414,7 @@ async def _publish_post_internal(request: Request, cid: str, target_post: dict) 
                     ig_user_id = conn["instagram_user_id"]
                     
                     media_resp = await http_client.post(
-                        f"https://graph.instagram.com/{ig_user_id}/media",
+                        ig_graph_url(conn, f"/{ig_user_id}/media"),
                         data={
                             "image_url": full_image_url,
                             "caption": fit_social_caption(target_post.get("brief", {}).get("caption", "")),
@@ -2304,11 +2424,13 @@ async def _publish_post_internal(request: Request, cid: str, target_post: dict) 
                     if media_resp.is_success:
                         creation_id = media_resp.json().get("id")
                         if creation_id:
-                            await _wait_instagram_container_ready(http_client, creation_id, access_token)
+                            await _wait_instagram_container_ready(
+                                http_client, creation_id, access_token, connection=conn
+                            )
                             max_retries = 3
                             for attempt in range(max_retries):
                                 publish_resp = await http_client.post(
-                                    f"https://graph.instagram.com/{ig_user_id}/media_publish",
+                                    ig_graph_url(conn, f"/{ig_user_id}/media_publish"),
                                     data={
                                         "creation_id": creation_id,
                                         "access_token": access_token,
@@ -2563,6 +2685,7 @@ async def client_instagram_analytics(
                 token=conn["access_token"],
                 since_dt=since_dt,
                 until_dt=until_dt,
+                api_base=ig_graph_base(conn),
             )
             metrics = payload.get("metrics")
             time_series = payload.get("time_series")
@@ -2654,6 +2777,7 @@ async def client_instagram_analytics_insights(
             token=conn["access_token"],
             since_dt=since_dt,
             until_dt=until_dt,
+            api_base=ig_graph_base(conn),
         )
     except InstagramTokenExpired:
         raise HTTPException(status_code=401, detail="Instagram token expired. Reconnect Instagram.")

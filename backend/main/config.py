@@ -152,6 +152,11 @@ FACEBOOK_OAUTH_SCOPES = _env(
     "FACEBOOK_OAUTH_SCOPES",
     "pages_manage_posts,pages_read_engagement,pages_show_list",
 )
+# Facebook Login for Business configuration IDs (Unified Login). When set,
+# Instagram/Facebook connect uses facebook.com/dialog/oauth?config_id=...
+PLUG_META_IG_CONFIG_ID = _env("PLUG_META_IG_CONFIG_ID")
+PLUG_META_FB_CONFIG_ID = _env("PLUG_META_FB_CONFIG_ID")
+META_GRAPH_VERSION = _env("META_GRAPH_VERSION", "v21.0")
 
 
 def require_google_oauth() -> None:
@@ -224,6 +229,9 @@ _SETTINGS_NAMES = (
     "INSTAGRAM_OAUTH_SCOPES",
     "FACEBOOK_REDIRECT_URI",
     "FACEBOOK_OAUTH_SCOPES",
+    "PLUG_META_IG_CONFIG_ID",
+    "PLUG_META_FB_CONFIG_ID",
+    "META_GRAPH_VERSION",
 )
 
 
