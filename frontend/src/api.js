@@ -418,6 +418,135 @@ async function apiFetchBlob(path, { token, body } = {}) {
   return apiFetchNarrationStream(path, { token, body })
 }
 
+const MAX_VIDEO_BYTES = 5 * 1024 * 1024 * 1024
+
+function xhrResult(xhr) {
+  let data = {}
+  try {
+    data = xhr.responseText ? JSON.parse(xhr.responseText) : {}
+  } catch {
+    data = {}
+  }
+  if (xhr.status >= 200 && xhr.status < 300) return data
+  const detail = data.detail || data.message || xhr.statusText || 'Upload failed'
+  throw new Error(typeof detail === 'string' ? `HTTP ${xhr.status}: ${detail}` : `HTTP ${xhr.status}: Upload failed`)
+}
+
+function postJson(path, token, body) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', url(path))
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    xhr.setRequestHeader('Content-Type', 'application/json')
+    xhr.onload = () => {
+      try {
+        resolve(xhrResult(xhr))
+      } catch (err) {
+        reject(err)
+      }
+    }
+    xhr.onerror = () => reject(new Error('Upload failed'))
+    xhr.send(JSON.stringify(body))
+  })
+}
+
+function putFile(sessionUrl, file, contentType, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('PUT', sessionUrl)
+    xhr.setRequestHeader('Content-Type', contentType || file.type || 'application/octet-stream')
+    const last = Math.max(0, file.size - 1)
+    xhr.setRequestHeader('Content-Range', `bytes 0-${last}/${file.size}`)
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(Math.min(99, Math.round((event.loaded * 100) / event.total)))
+      }
+    }
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve()
+      else reject(new Error(`Storage upload failed (${xhr.status})`))
+    }
+    xhr.onerror = () => reject(new Error('Storage upload failed'))
+    xhr.send(file)
+  })
+}
+
+function postFile(path, token, formData, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest()
+    xhr.open('POST', url(path))
+    xhr.setRequestHeader('Authorization', `Bearer ${token}`)
+    xhr.timeout = 10_800_000
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        onProgress(Math.min(99, Math.round((event.loaded * 100) / event.total)))
+      }
+    }
+    xhr.onload = () => {
+      try {
+        resolve(xhrResult(xhr))
+      } catch (err) {
+        reject(err)
+      }
+    }
+    xhr.onerror = () => reject(new Error('Upload failed'))
+    xhr.ontimeout = () => reject(new Error('Upload timed out'))
+    xhr.send(formData)
+  })
+}
+
+async function uploadTrackerFile(token, fields, file, onProgress) {
+  const target = fields.target || 'pending'
+  const isVideo = target === 'video_url' || String(file?.type || '').startsWith('video/')
+  if (isVideo && file.size > MAX_VIDEO_BYTES) {
+    throw new Error('File is larger than 5 GB.')
+  }
+  if (isVideo) {
+    let sent = false
+    try {
+      const started = await postJson('/weekly.tracker.file.upload.start', token, {
+        client_id: fields.clientId,
+        year: fields.year,
+        month: fields.month,
+        week: fields.week,
+        card_id: fields.cardId,
+        filename: file.name || 'video.mp4',
+        content_type: file.type || 'video/mp4',
+        size: file.size,
+      })
+      await putFile(started.session_url, file, started.content_type || file.type, onProgress)
+      sent = true
+      onProgress?.(100)
+      return await postJson('/weekly.tracker.file.upload.finish', token, {
+        client_id: fields.clientId,
+        year: fields.year,
+        month: fields.month,
+        week: fields.week,
+        card_id: fields.cardId,
+        stored_name: started.stored_name,
+        filename: file.name || 'video.mp4',
+        content_type: started.content_type || file.type || 'video/mp4',
+        size: file.size,
+      })
+    } catch (err) {
+      if (sent || String(err?.message || '').includes('larger than')) throw err
+    }
+  }
+  const formData = new FormData()
+  formData.append('client_id', fields.clientId)
+  formData.append('year', String(fields.year))
+  formData.append('month', String(fields.month))
+  formData.append('week', String(fields.week))
+  formData.append('card_id', fields.cardId)
+  formData.append('target', target)
+  formData.append('language', fields.language || 'all')
+  formData.append('text', fields.text || '')
+  formData.append('file', file)
+  const result = await postFile('/weekly.tracker.file.upload', token, formData, onProgress)
+  onProgress?.(100)
+  return result
+}
+
 export const api = {
   login: async (username, password) => {
     // Beacon uses email + JSON; TG UI still passes the field as "username".
@@ -430,6 +559,15 @@ export const api = {
     }
   },
   me: (token) => apiFetch('/auth.me', { token, timeoutMs: 12000 }),
+  signup: (body) => apiFetch('/auth.signup', { body }),
+  verifyEmail: (token) => apiFetch('/auth.verify-email', { body: { token } }),
+  resendVerification: (email) => apiFetch('/auth.resend-verification', { body: { email } }),
+  finishGoogleSignup: (code) => apiFetch('/auth.google.finish', { body: { code } }),
+  finishSetup: (token) => apiFetch('/auth.setup.finish', { token, body: {} }),
+  requestDataDeletion: (email, note) =>
+    apiFetch('/privacy.deletion-request', { body: { email, note } }),
+  metaDataDeletionStatus: (code) =>
+    apiFetch('/social.meta.data-deletion.status', { body: { code } }),
 
   listClients: (token) => apiFetch('/client.list', { token }),
   createClient: (token, name) => apiFetch('/client.create', { token, body: { name } }),
@@ -528,6 +666,59 @@ export const api = {
     apiFetch('/client.example-scripts.save', {
       token,
       body: { client_id: clientId, scripts },
+    }),
+  brainstormPiece: (token, clientId, { sparks, evidence, note, language } = {}) =>
+    apiFetch('/client.piece.brainstorm', {
+      token,
+      body: {
+        client_id: clientId,
+        sparks: sparks || {},
+        evidence: evidence || [],
+        note: note || '',
+        language: language || 'english',
+      },
+    }),
+  suggestPiece: (token, clientId, { cluster, videoType, format, opening, evidence, note, language } = {}) =>
+    apiFetch('/client.piece.suggest', {
+      token,
+      body: {
+        client_id: clientId,
+        cluster,
+        video_type: videoType,
+        format,
+        opening,
+        evidence: evidence || [],
+        note: note || '',
+        language: language || 'english',
+      },
+    }),
+  scriptPiece: (token, clientId, { cluster, videoType, format, opening, line, points, language } = {}) =>
+    apiFetch('/client.piece.script', {
+      token,
+      body: {
+        client_id: clientId,
+        cluster,
+        video_type: videoType,
+        format,
+        opening,
+        line,
+        points: points || [],
+        language: language || 'english',
+      },
+    }),
+  refinePiece: (token, clientId, { script, section, userPrompt, videoType, format, cluster, line } = {}) =>
+    apiFetch('/client.piece.refine', {
+      token,
+      body: {
+        client_id: clientId,
+        script,
+        section,
+        user_prompt: userPrompt,
+        video_type: videoType,
+        format,
+        cluster,
+        line,
+      },
     }),
   refineContentScript: (token, clientId, { itemId, userPrompt } = {}) =>
     apiFetch('/client.content-plan.refine-script', {
@@ -670,9 +861,18 @@ export const api = {
       token,
       body: { client_id: clientId, app_id, app_secret },
     }),
-  createInstagramConnectUrl: (token, clientId) =>
-    apiFetch('/social.instagram.connect-url', { token, body: { client_id: clientId } }),
-    
+  createInstagramConnectUrl: (token, clientId, opts = {}) =>
+    apiFetch('/social.instagram.connect-url', {
+      token,
+      body: {
+        client_id: clientId,
+        ...(opts.return_to ? { return_to: opts.return_to } : {}),
+        ...(opts.setup_step != null ? { setup_step: opts.setup_step } : {}),
+      },
+    }),
+  disconnectInstagram: (token, clientId) =>
+    apiFetch('/social.instagram.disconnect', { token, body: { client_id: clientId } }),
+
   getFacebookConfig: (token, clientId) =>
     apiFetch('/social.facebook-config.get', { token, body: { client_id: clientId } }),
   saveFacebookConfig: (token, clientId, { app_id, app_secret }) =>
@@ -680,8 +880,15 @@ export const api = {
       token,
       body: { client_id: clientId, app_id, app_secret },
     }),
-  createFacebookConnectUrl: (token, clientId) =>
-    apiFetch('/social.facebook.connect-url', { token, body: { client_id: clientId } }),
+  createFacebookConnectUrl: (token, clientId, opts = {}) =>
+    apiFetch('/social.facebook.connect-url', {
+      token,
+      body: {
+        client_id: clientId,
+        ...(opts.return_to ? { return_to: opts.return_to } : {}),
+        ...(opts.setup_step != null ? { setup_step: opts.setup_step } : {}),
+      },
+    }),
   getFacebookPages: (token, clientId) =>
     apiFetch('/social.facebook.pages.get', { token, body: { client_id: clientId } }),
   selectFacebookPage: (token, clientId, page_id, page_name, page_access_token) =>
@@ -771,6 +978,11 @@ export const api = {
       token,
       body: { client_id: clientId, since, until },
     }),
+  instagramAnalyticsInsights: (token, clientId, { since, until } = {}) =>
+    apiFetch('/client.instagram-analytics.insights', {
+      token,
+      body: { client_id: clientId, since, until },
+    }),
   connectionHealth: (token, clientId) =>
     apiFetch('/client.connection-health', { token, body: { client_id: clientId } }),
   listInstagramVideos: (token, clientId) =>
@@ -834,10 +1046,25 @@ export const api = {
     }),
 
   // Social Scheduling and Queue API
-  addSocialPostToQueue: (token, clientId, postId, targets = ['instagram']) =>
+  addSocialPostToQueue: (token, clientId, postId, targets = ['instagram'], scheduledAt = null) =>
     apiFetch('/social.post.queue.add', {
       token,
-      body: { client_id: clientId, post_id: postId, targets },
+      body: {
+        client_id: clientId,
+        post_id: postId,
+        targets,
+        ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
+      },
+    }),
+  updateSocialPostScheduleTime: (token, clientId, postId, scheduledAt) =>
+    apiFetch('/social.post.schedule-time', {
+      token,
+      body: { client_id: clientId, post_id: postId, scheduled_at: scheduledAt },
+    }),
+  createManualSocialPostDraft: (token, clientId, fields) =>
+    apiFetch('/social.post-draft.manual', {
+      token,
+      body: { client_id: clientId, ...fields },
     }),
   bulkQueueSocialPosts: (token, clientId, postIds, targets = ['instagram']) =>
     apiFetch('/social.post.queue.add_bulk', {
@@ -951,19 +1178,92 @@ export const api = {
       token,
       body: fields,
     }),
-  uploadWeeklyTrackerFile: (token, fields, file) => {
+  submitClientVoice: (token, fields, file) => {
     const formData = new FormData()
     formData.append('client_id', fields.clientId)
     formData.append('year', String(fields.year))
     formData.append('month', String(fields.month))
     formData.append('week', String(fields.week))
     formData.append('card_id', fields.cardId)
-    formData.append('target', fields.target || 'pending')
-    formData.append('language', fields.language || 'all')
-    formData.append('text', fields.text || '')
     formData.append('file', file)
-    return apiFetch('/weekly.tracker.file.upload', { token, formData })
+    return apiFetch('/weekly.tracker.client.voice', { token, formData })
   },
+  requestVoiceAgain: (token, fields) =>
+    apiFetch('/weekly.tracker.voice.rerequest', {
+      token,
+      body: {
+        client_id: fields.clientId,
+        year: fields.year,
+        month: fields.month,
+        week: fields.week,
+        card_id: fields.cardId,
+        message: fields.message || '',
+      },
+    }),
+  downloadVoiceRecording: async (token, fields) => {
+    let response
+    try {
+      response = await fetch(url('/weekly.tracker.voice.download'), {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          client_id: fields.clientId,
+          year: fields.year,
+          month: fields.month,
+          week: fields.week,
+          card_id: fields.cardId,
+        }),
+      })
+    } catch (err) {
+      throw new Error(networkErrorMessage(err, '/weekly.tracker.voice.download'))
+    }
+    if (!response.ok) throw new Error(await parseError(response))
+    const blob = await response.blob()
+    const match = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') || '')
+    return { blob, filename: match?.[1] || 'voice.webm' }
+  },
+  addClientReview: (token, fields) =>
+    apiFetch('/weekly.tracker.client.review', {
+      token,
+      body: {
+        client_id: fields.clientId,
+        year: fields.year,
+        month: fields.month,
+        week: fields.week,
+        card_id: fields.cardId,
+        text: fields.text,
+        timestamp_seconds: fields.timestampSeconds || 0,
+      },
+    }),
+  shareTrackerVideo: (token, fields) =>
+    apiFetch('/weekly.tracker.video.share', {
+      token,
+      body: {
+        client_id: fields.clientId,
+        year: fields.year,
+        month: fields.month,
+        week: fields.week,
+        card_id: fields.cardId,
+      },
+    }),
+  clientVideoDecision: (token, fields) =>
+    apiFetch('/weekly.tracker.client.decision', {
+      token,
+      body: {
+        client_id: fields.clientId,
+        year: fields.year,
+        month: fields.month,
+        week: fields.week,
+        card_id: fields.cardId,
+        action: fields.action,
+        topic_id: fields.topicId || '',
+      },
+    }),
+  uploadWeeklyTrackerFile: (token, fields, file, onProgress) =>
+    uploadTrackerFile(token, fields, file, onProgress),
   getCustomTracker: (token, clientId) =>
     apiFetch('/custom.tracker.get', {
       token,

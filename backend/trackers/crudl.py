@@ -11,12 +11,14 @@ from typing import Any, Optional
 
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
 from backend.main.access_guards import (
     editor_id_from_auth,
+    is_client,
     is_editor,
     is_internal,
     require_any_domain_access,
@@ -35,7 +37,7 @@ from backend.main.main_crudl import find_project, project_list
 from backend.main.models import Domain
 from backend.trackers.editors import VIDEO_TYPES
 from backend.trackers.models import custom_doc_id, weekly_doc_id
-from backend.trackers.tracker_card_history import apply_card_history
+from backend.trackers.tracker_card_history import apply_card_history, history_event, merge_history
 from backend.trackers.tracker_settings import (
     MARKING_DID_NOT_TRACK,
     card_types_from_slots,
@@ -504,6 +506,37 @@ def _has_doctor_share(card: dict | None) -> bool:
     return bool(notes) or bool(files)
 
 
+def client_can_submit_voice(card: dict | None) -> bool:
+    """Voice is allowed once a script exists, until a video file is attached."""
+    if not isinstance(card, dict):
+        return False
+    if str(card.get("type") or "") not in VIDEO_TYPES:
+        return False
+    if _has_video_file(card) or not _has_tracker_script(card):
+        return False
+    return str(card.get("stage") or "planned") in {"script_generated", "audio_generated"}
+
+
+def client_can_review(card: dict | None) -> bool:
+    """Review opens when the cut has been shared and a video file exists."""
+    if not isinstance(card, dict):
+        return False
+    if str(card.get("type") or "") not in VIDEO_TYPES or not _has_video_file(card):
+        return False
+    if str(card.get("review_state") or "") in {"changes", "approved"}:
+        return False
+    return _stage_reached(card, "shared_with_doctor")
+
+
+def client_can_publish(card: dict | None) -> bool:
+    """After approval the client can generate metadata and post the cut."""
+    if not isinstance(card, dict):
+        return False
+    if str(card.get("type") or "") not in VIDEO_TYPES or not _has_video_file(card):
+        return False
+    return str(card.get("review_state") or "") == "approved"
+
+
 def _has_live_destination(card: dict | None) -> bool:
     if not isinstance(card, dict):
         return False
@@ -514,6 +547,19 @@ def _has_live_destination(card: dict | None) -> bool:
         if url and not _is_source_file_url(url):
             return True
     return False
+
+
+def _cap_stage_for_review(card: dict) -> None:
+    """A shared cut stays with the client until they approve. Changes holds the editor step."""
+    state = str(card.get("review_state") or "")
+    cap = "video_edited" if state == "changes" else "shared_with_doctor" if state == "shared" else ""
+    if not cap:
+        return
+    card_type = str(card.get("type") or "")
+    cap_idx = _stage_index(card_type, cap)
+    current_idx = _stage_index(card_type, str(card.get("stage") or "planned"))
+    if cap_idx >= 0 and current_idx > cap_idx:
+        card["stage"] = cap
 
 
 def _stage_reached(card: dict | None, stage: str) -> bool:
@@ -551,12 +597,15 @@ def _advance_tracker_stage(card: dict | None) -> None:
             _at_least_stage(card, "audio_generated")
         if _has_video_file(card):
             _at_least_stage(card, "video_edited")
-        if _has_doctor_share(card):
+        review_state = str(card.get("review_state") or "")
+        if review_state in {"shared", "approved"}:
             _at_least_stage(card, "shared_with_doctor")
-        if _has_metadata_title(card):
-            _at_least_stage(card, "yt_metadata_generated")
-        if _has_live_destination(card):
-            _at_least_stage(card, "posted")
+        if review_state == "approved":
+            if _has_metadata_title(card):
+                _at_least_stage(card, "yt_metadata_generated")
+            if _has_live_destination(card):
+                _at_least_stage(card, "posted")
+        _cap_stage_for_review(card)
     elif card_type == "static_post" and _has_live_destination(card):
         _at_least_stage(card, "posted")
     elif card_type == "blog" and _has_live_destination(card):
@@ -1162,6 +1211,72 @@ class WeeklyClientBody(BaseModel):
     project_id: Optional[str] = None
 
 
+class VideoShareBody(BaseModel):
+    client_id: Optional[str] = None
+    project_id: Optional[str] = None
+    year: int
+    month: int
+    week: int
+    card_id: str
+
+
+class ClientVideoDecisionBody(BaseModel):
+    client_id: Optional[str] = None
+    project_id: Optional[str] = None
+    year: int
+    month: int
+    week: int
+    card_id: str
+    action: str = ""
+    topic_id: str = ""
+
+
+class ClientReviewBody(BaseModel):
+    client_id: Optional[str] = None
+    project_id: Optional[str] = None
+    year: int
+    month: int
+    week: int
+    card_id: str
+    text: str = ""
+    timestamp_seconds: float = 0
+
+
+class VoiceRerequestBody(BaseModel):
+    client_id: Optional[str] = None
+    project_id: Optional[str] = None
+    year: int
+    month: int
+    week: int
+    card_id: str
+    message: str = ""
+
+
+class TrackerUploadStartBody(BaseModel):
+    client_id: Optional[str] = None
+    project_id: Optional[str] = None
+    year: int
+    month: int
+    week: int
+    card_id: str
+    filename: str = "video.mp4"
+    content_type: str = "video/mp4"
+    size: int = 0
+
+
+class TrackerUploadFinishBody(BaseModel):
+    client_id: Optional[str] = None
+    project_id: Optional[str] = None
+    year: int
+    month: int
+    week: int
+    card_id: str
+    stored_name: str
+    filename: str = "video.mp4"
+    content_type: str = "video/mp4"
+    size: int = 0
+
+
 class CustomGetBody(BaseModel):
     client_id: Optional[str] = None
     project_id: Optional[str] = None
@@ -1639,6 +1754,36 @@ def weekly_tracker_note_add(body: dict, auth: dict = Depends(current_user)):
 
 _TRACKER_FILES_DIR = Path(__file__).resolve().parents[1] / "social_assets" / "tracker_files"
 _MAX_TRACKER_FILE_BYTES = 500 * 1024 * 1024
+_MAX_TRACKER_VIDEO_BYTES = 5 * 1024 * 1024 * 1024
+_VIDEO_SUFFIXES = {".mp4", ".mov", ".webm", ".m4v", ".mkv"}
+
+
+def _upload_limit(target: str, content_type: str) -> int:
+    kind = (content_type or "").split(";")[0].strip().lower()
+    if target == "video_url" or kind.startswith("video/"):
+        return _MAX_TRACKER_VIDEO_BYTES
+    return _MAX_TRACKER_FILE_BYTES
+
+
+def _limit_label(limit: int) -> str:
+    if limit >= 1024 * 1024 * 1024:
+        return f"{limit // (1024 * 1024 * 1024)} GB"
+    return f"{limit // (1024 * 1024)} MB"
+
+
+def _upload_size(upload: UploadFile) -> int:
+    stream = upload.file
+    stream.seek(0, 2)
+    size = stream.tell()
+    stream.seek(0)
+    return int(size or 0)
+
+
+def _safe_video_name(filename: str) -> str:
+    suffix = Path(filename or "").suffix.lower()
+    if suffix not in _VIDEO_SUFFIXES:
+        suffix = ".mp4"
+    return f"{uuid.uuid4().hex}{suffix}"
 
 
 def _store_tracker_upload(filename: str, content: bytes, content_type: str) -> str:
@@ -1655,6 +1800,20 @@ def _store_tracker_upload(filename: str, content: bytes, content_type: str) -> s
         if base:
             return f"{base}/social_assets/tracker_files/{filename}"
         return f"/social_assets/tracker_files/{filename}"
+
+
+def _store_tracker_stream(filename: str, stream, size: int, content_type: str) -> str:
+    from backend.tg.services.gcs_storage import upload_stream
+
+    try:
+        return upload_stream("tracker_files", filename, stream, size, content_type)
+    except Exception as exc:  # noqa: BLE001
+        if size > _MAX_TRACKER_FILE_BYTES:
+            print(f"[tracker] GCS stream upload failed: {exc}", flush=True)
+            raise HTTPException(502, "Storage upload failed") from exc
+        print(f"[tracker] GCS stream upload failed, using local disk: {exc}", flush=True)
+        stream.seek(0)
+        return _store_tracker_upload(filename, stream.read(), content_type)
 
 
 @router.post("/weekly.tracker.file.upload")
@@ -1692,13 +1851,22 @@ async def weekly_tracker_file_upload(
     suffix = Path(original_name).suffix.lower() or ""
     stored_name = f"{uuid.uuid4().hex}{suffix}"
     content_type = (file.content_type or "application/octet-stream").split(";")[0].strip()
-    content = await file.read()
-    if not content:
+    size = _upload_size(file)
+    limit = _upload_limit(target, content_type)
+    if size <= 0:
         raise HTTPException(400, "Empty file")
-    if len(content) > _MAX_TRACKER_FILE_BYTES:
-        raise HTTPException(400, "File is larger than 500 MB.")
+    if size > limit:
+        raise HTTPException(400, f"File is larger than {_limit_label(limit)}.")
 
-    public_url = _store_tracker_upload(stored_name, content, content_type or "application/octet-stream")
+    import asyncio
+
+    public_url = await asyncio.to_thread(
+        _store_tracker_stream,
+        stored_name,
+        file.file,
+        size,
+        content_type or "application/octet-stream",
+    )
     record = {
         "id": _new_id("file"),
         "url": public_url,
@@ -1741,6 +1909,399 @@ async def weekly_tracker_file_upload(
     )
     response["file"] = record
     return response
+
+
+def _tracker_video_card(auth: dict, project_id: str, year: int, month: int, week: int, card_id: str):
+    if not (is_internal(auth) or is_editor(auth)):
+        raise HTTPException(403, "Internal or editor users only")
+    _validate_week(year, month, week)
+    _require_tracker_project(auth, project_id)
+    actor = auth.get("email") or auth["user_id"]
+    languages = _week_languages(project_id)
+    doc = _ensure_week(project_id, year, month, week, actor)
+    cards = list(doc.get("cards") or [])
+    card = next((row for row in cards if str(row.get("id")) == str(card_id)), None)
+    if not card:
+        raise HTTPException(404, "Card not found")
+    if not _editor_owns_card(auth, card):
+        raise HTTPException(403, "Card is not assigned to you")
+    _assert_card_type_allowed(auth, project_id, card.get("type"))
+    return actor, languages, doc, cards, card
+
+
+@router.post("/weekly.tracker.file.upload.start")
+def weekly_tracker_file_upload_start(
+    body: TrackerUploadStartBody,
+    request: Request,
+    auth: dict = Depends(current_user),
+):
+    """Hand the browser a storage session so a large video does not pass through the API."""
+    project_id = _pid(body)
+    content_type = (body.content_type or "video/mp4").split(";")[0].strip().lower()
+    if not content_type.startswith("video/"):
+        raise HTTPException(400, "Upload a video file")
+    if body.size <= 0:
+        raise HTTPException(400, "Empty file")
+    if body.size > _MAX_TRACKER_VIDEO_BYTES:
+        raise HTTPException(400, f"File is larger than {_limit_label(_MAX_TRACKER_VIDEO_BYTES)}.")
+    _tracker_video_card(auth, project_id, body.year, body.month, body.week, body.card_id)
+    stored_name = _safe_video_name(body.filename)
+    origin = (request.headers.get("origin") or "").strip()
+    from backend.tg.services.gcs_storage import start_resumable_upload
+
+    try:
+        session_url = start_resumable_upload(
+            "tracker_files",
+            stored_name,
+            content_type,
+            body.size,
+            origin,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[tracker] resumable session failed: {exc}", flush=True)
+        raise HTTPException(502, "Could not start the storage upload") from exc
+    return {
+        "session_url": session_url,
+        "stored_name": stored_name,
+        "content_type": content_type,
+    }
+
+
+@router.post("/weekly.tracker.file.upload.finish")
+@_with_project_stages
+def weekly_tracker_file_upload_finish(body: TrackerUploadFinishBody, auth: dict = Depends(current_user)):
+    project_id = _pid(body)
+    stored_name = Path(str(body.stored_name or "")).name
+    if not stored_name or stored_name != str(body.stored_name or "") or ".." in stored_name:
+        raise HTTPException(400, "Unknown upload")
+    actor, languages, doc, cards, card = _tracker_video_card(
+        auth, project_id, body.year, body.month, body.week, body.card_id
+    )
+    from backend.tg.services.gcs_storage import blob_public_url
+
+    try:
+        public_url = blob_public_url("tracker_files", stored_name)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[tracker] uploaded video is missing: {exc}", flush=True)
+        raise HTTPException(400, "The video did not finish uploading") from exc
+    previous = dict(card)
+    assets = dict(card.get("assets") or {})
+    assets["video_url"] = public_url
+    card["assets"] = assets
+    _advance_tracker_stage(card)
+    apply_card_history(previous, card, by=actor)
+    doc["cards"] = cards
+    doc["updated_at"] = _now_iso()
+    doc["updated_by"] = actor
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+    response = _weekly_response(
+        _filter_week_for_domains(_filter_week_for_editor(doc, auth), auth, project_id),
+        languages,
+    )
+    response["file"] = {
+        "url": public_url,
+        "name": Path(body.filename or stored_name).name,
+        "content_type": body.content_type or "video/mp4",
+        "size": body.size,
+    }
+    return response
+
+
+_VOICE_TYPES = {"audio/webm", "audio/mp4", "audio/mpeg", "audio/wav", "audio/ogg", "audio/mp3", "video/webm"}
+
+
+def _require_client_card(auth: dict, project_id: str, year: int, month: int, week: int, card_id: str):
+    if not is_client(auth):
+        raise HTTPException(403, "Client users only")
+    _validate_week(year, month, week)
+    _bind_project_stages(project_id)
+    _require_tracker_project(auth, project_id)
+    actor = auth.get("email") or auth["user_id"]
+    languages = _week_languages(project_id)
+    doc = _ensure_week(project_id, year, month, week, actor)
+    cards = list(doc.get("cards") or [])
+    card = next((row for row in cards if str(row.get("id")) == str(card_id)), None)
+    if not card:
+        raise HTTPException(404, "Card not found")
+    _assert_card_type_allowed(auth, project_id, card.get("type"))
+    return actor, languages, doc, cards, card
+
+
+@router.post("/weekly.tracker.client.voice")
+async def weekly_tracker_client_voice(
+    client_id: str = Form(...),
+    year: int = Form(...),
+    month: int = Form(...),
+    week: int = Form(...),
+    card_id: str = Form(...),
+    file: UploadFile = File(...),
+    auth: dict = Depends(current_user),
+):
+    actor, languages, doc, cards, card = _require_client_card(
+        auth, client_id, year, month, week, card_id
+    )
+    if not client_can_submit_voice(card):
+        raise HTTPException(400, "Voice can be submitted after the script is ready and before the video is attached")
+    content_type = (file.content_type or "audio/webm").split(";")[0].strip().lower()
+    if content_type not in _VOICE_TYPES and not content_type.startswith("audio/"):
+        raise HTTPException(400, "Record a voice note")
+    content = await file.read()
+    if not content:
+        raise HTTPException(400, "Empty recording")
+    if len(content) > _MAX_TRACKER_FILE_BYTES:
+        raise HTTPException(400, "Recording is larger than 500 MB.")
+    suffix = Path(file.filename or "voice.webm").suffix.lower() or ".webm"
+    public_url = _store_tracker_upload(f"{uuid.uuid4().hex}{suffix}", content, content_type)
+    previous = dict(card)
+    assets = dict(card.get("assets") or {})
+    assets["audio_url"] = public_url
+    card["assets"] = assets
+    card.pop("voice_request", None)
+    _advance_tracker_stage(card)
+    apply_card_history(previous, card, by=actor)
+    doc["cards"] = cards
+    doc["updated_at"] = _now_iso()
+    doc["updated_by"] = actor
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+    return _weekly_response(
+        _filter_week_for_domains(doc, auth, client_id),
+        languages,
+    )
+
+
+def _voice_download_name(url: str) -> str:
+    name = Path(str(url or "").split("?", 1)[0]).name or "voice.webm"
+    cleaned = "".join(ch for ch in name if ch.isalnum() or ch in "._-") or "voice.webm"
+    return cleaned[:120]
+
+
+def _read_voice_bytes(url: str) -> tuple[bytes, str, str]:
+    """Read a tracker voice file from local storage or this app's bucket."""
+    import urllib.request
+    from urllib.parse import urlparse
+
+    value = str(url or "").strip()
+    if not value:
+        raise HTTPException(404, "There is no voice recording")
+    filename = _voice_download_name(value)
+    local_name = Path(value.split("?", 1)[0]).name
+    if "/social_assets/tracker_files/" in value or value.startswith("/social_assets/tracker_files/"):
+        path = (_TRACKER_FILES_DIR / local_name).resolve()
+        root = _TRACKER_FILES_DIR.resolve()
+        if root not in path.parents or not path.is_file():
+            raise HTTPException(404, "Voice recording file is missing")
+        return path.read_bytes(), "audio/webm", filename
+
+    parsed = urlparse(value)
+    from backend.main.config import settings
+    bucket = str(getattr(settings, "GCS_BUCKET_NAME", "") or "").strip()
+    prefix = f"/{bucket}/tracker_files/"
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.netloc != "storage.googleapis.com"
+        or not bucket
+        or not parsed.path.startswith(prefix)
+    ):
+        raise HTTPException(400, "This recording cannot be downloaded")
+    try:
+        with urllib.request.urlopen(value, timeout=60) as response:
+            data = response.read(_MAX_TRACKER_FILE_BYTES + 1)
+            content_type = response.headers.get_content_type() or "audio/webm"
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, "Could not download the recording") from exc
+    if len(data) > _MAX_TRACKER_FILE_BYTES:
+        raise HTTPException(400, "Recording is larger than 500 MB.")
+    return data, content_type.split(";")[0].strip() or "audio/webm", filename
+
+
+@router.post("/weekly.tracker.voice.download")
+def weekly_tracker_voice_download(body: VoiceRerequestBody, auth: dict = Depends(current_user)):
+    if not (is_internal(auth) or is_editor(auth)):
+        raise HTTPException(403, "Internal or editor users only")
+    project_id = _pid(body)
+    _validate_week(body.year, body.month, body.week)
+    _require_tracker_project(auth, project_id)
+    doc = weekly_trackers_col().find_one(
+        {"project_id": project_id, "year": body.year, "month": body.month, "week": body.week},
+        {"_id": 0, "cards": 1},
+    )
+    cards = list((doc or {}).get("cards") or [])
+    card = next((row for row in cards if str(row.get("id")) == str(body.card_id)), None)
+    if not card:
+        raise HTTPException(404, "Card not found")
+    if not _editor_owns_card(auth, card):
+        raise HTTPException(403, "Card is not assigned to you")
+    assets = card.get("assets") if isinstance(card.get("assets"), dict) else {}
+    data, content_type, filename = _read_voice_bytes(str(assets.get("audio_url") or ""))
+    return Response(
+        content=data,
+        media_type=content_type,
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/weekly.tracker.voice.rerequest")
+@_with_project_stages
+def weekly_tracker_voice_rerequest(body: VoiceRerequestBody, auth: dict = Depends(current_user)):
+    if not (is_internal(auth) or is_editor(auth)):
+        raise HTTPException(403, "Internal or editor users only")
+    project_id = _pid(body)
+    _validate_week(body.year, body.month, body.week)
+    _require_tracker_project(auth, project_id)
+    actor = auth.get("email") or auth["user_id"]
+    languages = _week_languages(project_id)
+    doc = _ensure_week(project_id, body.year, body.month, body.week, actor)
+    cards = list(doc.get("cards") or [])
+    card = next((row for row in cards if str(row.get("id")) == str(body.card_id)), None)
+    if not card:
+        raise HTTPException(404, "Card not found")
+    if not _editor_owns_card(auth, card):
+        raise HTTPException(403, "Card is not assigned to you")
+    _assert_card_type_allowed(auth, project_id, card.get("type"))
+    if str(card.get("type") or "") not in VIDEO_TYPES:
+        raise HTTPException(400, "Voice recording is only for video cards")
+    if _has_video_file(card):
+        raise HTTPException(400, "The video is already attached")
+    assets = dict(card.get("assets") or {})
+    if not str(assets.get("audio_url") or "").strip():
+        raise HTTPException(400, "There is no voice recording to replace")
+    message = str(body.message or "").strip()
+    if not message:
+        raise HTTPException(400, "Write why a new recording is needed")
+    if len(message) > 500:
+        raise HTTPException(400, "Keep the note under 500 characters")
+    previous = dict(card)
+    assets["audio_url"] = ""
+    card["assets"] = assets
+    card["voice_request"] = {
+        "requested_at": _now_iso(),
+        "requested_by": actor,
+        "message": message,
+    }
+    if str(card.get("stage") or "") == "audio_generated":
+        card["stage"] = "script_generated"
+    _advance_tracker_stage(card)
+    apply_card_history(previous, card, by=actor)
+    card["history"] = merge_history(
+        card.get("history"),
+        [history_event("asset", "Asked for the voice recording again", detail=message)],
+        by=actor,
+    )
+    doc["cards"] = cards
+    doc["updated_at"] = _now_iso()
+    doc["updated_by"] = actor
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+    return _weekly_response(
+        _filter_week_for_domains(_filter_week_for_editor(doc, auth), auth, project_id),
+        languages,
+    )
+
+
+def _save_review_card(doc, cards, card, previous, actor, languages, auth, project_id, label: str):
+    _advance_tracker_stage(card)
+    apply_card_history(previous, card, by=actor)
+    card["history"] = merge_history(
+        card.get("history"),
+        [history_event("stage", label)],
+        by=actor,
+    )
+    doc["cards"] = cards
+    doc["updated_at"] = _now_iso()
+    doc["updated_by"] = actor
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+    return _weekly_response(
+        _filter_week_for_domains(_filter_week_for_editor(doc, auth), auth, project_id),
+        languages,
+    )
+
+
+@router.post("/weekly.tracker.video.share")
+@_with_project_stages
+def weekly_tracker_video_share(body: VideoShareBody, auth: dict = Depends(current_user)):
+    project_id = _pid(body)
+    actor, languages, doc, cards, card = _tracker_video_card(
+        auth, project_id, body.year, body.month, body.week, body.card_id
+    )
+    if not _has_video_file(card):
+        raise HTTPException(400, "Upload the video before sharing it")
+    if str(card.get("review_state") or "") == "approved":
+        raise HTTPException(400, "This video is already approved")
+    previous = dict(card)
+    card["review_state"] = "shared"
+    card["stage"] = "shared_with_doctor"
+    return _save_review_card(doc, cards, card, previous, actor, languages, auth, project_id, "Shared the video for review")
+
+
+@router.post("/weekly.tracker.client.decision")
+@_with_project_stages
+def weekly_tracker_client_decision(body: ClientVideoDecisionBody, auth: dict = Depends(current_user)):
+    project_id = _pid(body)
+    actor, languages, doc, cards, card = _require_client_card(
+        auth, project_id, body.year, body.month, body.week, body.card_id
+    )
+    if not _has_video_file(card):
+        raise HTTPException(400, "There is no video to review")
+    action = str(body.action or "").strip().lower()
+    previous = dict(card)
+    if action == "changes":
+        if str(card.get("review_state") or "") != "shared":
+            raise HTTPException(400, "The video is not waiting for review")
+        card["review_state"] = "changes"
+        card["stage"] = "video_edited"
+        label = "Asked for changes"
+    elif action == "approve":
+        if str(card.get("review_state") or "") != "shared":
+            raise HTTPException(400, "The video is not waiting for review")
+        card["review_state"] = "approved"
+        card["stage"] = "yt_metadata_generated"
+        label = "Approved the video"
+    elif action == "topic":
+        if str(card.get("review_state") or "") != "approved":
+            raise HTTPException(400, "Approve the video before adding metadata")
+        topic_id = str(body.topic_id or "").strip()
+        if not topic_id:
+            raise HTTPException(400, "Missing metadata topic")
+        card["topic_id"] = topic_id
+        label = "Saved metadata"
+    else:
+        raise HTTPException(400, "Unknown review action")
+    return _save_review_card(doc, cards, card, previous, actor, languages, auth, project_id, label)
+
+
+@router.post("/weekly.tracker.client.review")
+def weekly_tracker_client_review(body: ClientReviewBody, auth: dict = Depends(current_user)):
+    project_id = _pid(body)
+    actor, languages, doc, cards, card = _require_client_card(
+        auth, project_id, body.year, body.month, body.week, body.card_id
+    )
+    if not client_can_review(card):
+        raise HTTPException(400, "The video is not ready for review")
+    text = str(body.text or "").strip()
+    if not text:
+        raise HTTPException(400, "Write a comment")
+    try:
+        seconds = max(0.0, float(body.timestamp_seconds or 0))
+    except (TypeError, ValueError):
+        seconds = 0.0
+    comments = list(card.get("review_comments") or [])
+    comments.append(
+        {
+            "id": _new_id("review"),
+            "text": text,
+            "timestamp_seconds": round(seconds, 1),
+            "created_by": actor,
+            "created_at": _now_iso(),
+        }
+    )
+    card["review_comments"] = comments
+    doc["cards"] = cards
+    doc["updated_at"] = _now_iso()
+    doc["updated_by"] = actor
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+    return _weekly_response(
+        _filter_week_for_domains(doc, auth, project_id),
+        languages,
+    )
 
 
 # --- custom tracker ---

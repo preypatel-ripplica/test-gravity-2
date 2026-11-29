@@ -79,11 +79,13 @@ export default function ClientHomeLayout() {
         </div>
 
         <nav className="sidebar-menu">
-          <NavSection>
-            <NavItem to="/clients" end icon={<i className="fa-solid fa-arrow-left" />}>
-              All Clients
-            </NavItem>
-          </NavSection>
+          {user?.type === 'client' ? null : (
+            <NavSection>
+              <NavItem to="/clients" end icon={<i className="fa-solid fa-arrow-left" />}>
+                All Clients
+              </NavItem>
+            </NavSection>
+          )}
 
           <NavSection title="Workspace">
             <NavItem to={`${base}/profile`} icon={<i className="fa-solid fa-id-card" />}>
@@ -111,9 +113,6 @@ export default function ClientHomeLayout() {
             ) : null}
             <NavItem to={`${base}/gbp`} icon={<i className="fa-solid fa-store" />}>
               Google Business
-            </NavItem>
-            <NavItem to="/bot" icon={<i className="fa-brands fa-whatsapp" />}>
-              WhatsApp
             </NavItem>
           </NavSection>
         </nav>

@@ -455,63 +455,7 @@ export default function AnalyticsPanel({ token, clientId, channelId, channelMeta
         </div>
       ) : (
         <>
-          <div className="stats-grid">
-            <div className="stat-card card">
-              <div className="stat-card-header">
-                <span className="stat-label">Total Views</span>
-                <span className="stat-icon-wrapper views"><i className="fa-solid fa-eye" /></span>
-              </div>
-              <div className="stat-value">{totalViews.toLocaleString()}</div>
-              <div className="stat-meta">Across selected date range</div>
-            </div>
-            
-            <div className="stat-card card">
-              <div className="stat-card-header">
-                <span className="stat-label">Subscribers</span>
-                <span className="stat-icon-wrapper sub"><i className="fa-solid fa-users" /></span>
-              </div>
-              <div className="stat-value">
-                {channelMeta ? Number(channelMeta.subscriber_count).toLocaleString() : '—'}
-              </div>
-              <div className="stat-meta">
-                {processedSubscriberData.totalDiff > 0 ? (
-                  <span style={{ color: '#10b981', fontWeight: 600 }}>
-                    +{processedSubscriberData.totalDiff.toLocaleString()} in range
-                  </span>
-                ) : processedSubscriberData.totalDiff < 0 ? (
-                  <span style={{ color: '#ef4444', fontWeight: 600 }}>
-                    {processedSubscriberData.totalDiff.toLocaleString()} in range
-                  </span>
-                ) : (
-                  <span>{channelId === 'all' ? 'All channels combined' : 'Lifetime total'}</span>
-                )}
-              </div>
-            </div>
-            
-            <div className="stat-card card">
-              <div className="stat-card-header">
-                <span className="stat-label">Watch Time</span>
-                <span className="stat-icon-wrapper watch"><i className="fa-solid fa-clock" /></span>
-              </div>
-              <div className="stat-value">{totalWatchTime.toLocaleString()}</div>
-              <div className="stat-meta">Minutes in selected range</div>
-            </div>
-            
-            <div className="stat-card card">
-              <div className="stat-card-header">
-                <span className="stat-label">Videos Library</span>
-                <span className="stat-icon-wrapper videos"><i className="fa-solid fa-video" /></span>
-              </div>
-              <div className="stat-value">
-                {channelMeta ? Number(channelMeta.video_count).toLocaleString() : '—'}
-              </div>
-              <div className="stat-meta">
-                {channelId === 'all' ? 'Total videos across channels' : 'Lifetime total'}
-              </div>
-            </div>
-          </div>
-
-          <div className="chart-section card">
+          <div className="chart-section card" style={{ marginBottom: 16 }}>
             <div className="chart-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', flexWrap: 'wrap', gap: '16px' }}>
               <div className="chart-header" style={{ marginBottom: 0 }}>
                 <h2 className="section-title">
@@ -573,6 +517,62 @@ export default function AnalyticsPanel({ token, clientId, channelId, channelMeta
               ) : (
                 <Line data={chartData} options={chartOptions} />
               )}
+            </div>
+          </div>
+
+          <div className="stats-grid">
+            <div className="stat-card card">
+              <div className="stat-card-header">
+                <span className="stat-label">Total Views</span>
+                <span className="stat-icon-wrapper views"><i className="fa-solid fa-eye" /></span>
+              </div>
+              <div className="stat-value">{totalViews.toLocaleString()}</div>
+              <div className="stat-meta">Across selected date range</div>
+            </div>
+
+            <div className="stat-card card">
+              <div className="stat-card-header">
+                <span className="stat-label">Subscribers</span>
+                <span className="stat-icon-wrapper sub"><i className="fa-solid fa-users" /></span>
+              </div>
+              <div className="stat-value">
+                {channelMeta ? Number(channelMeta.subscriber_count).toLocaleString() : '—'}
+              </div>
+              <div className="stat-meta">
+                {processedSubscriberData.totalDiff > 0 ? (
+                  <span style={{ color: '#10b981', fontWeight: 600 }}>
+                    +{processedSubscriberData.totalDiff.toLocaleString()} in range
+                  </span>
+                ) : processedSubscriberData.totalDiff < 0 ? (
+                  <span style={{ color: '#ef4444', fontWeight: 600 }}>
+                    {processedSubscriberData.totalDiff.toLocaleString()} in range
+                  </span>
+                ) : (
+                  <span>{channelId === 'all' ? 'All channels combined' : 'Lifetime total'}</span>
+                )}
+              </div>
+            </div>
+
+            <div className="stat-card card">
+              <div className="stat-card-header">
+                <span className="stat-label">Watch Time</span>
+                <span className="stat-icon-wrapper watch"><i className="fa-solid fa-clock" /></span>
+              </div>
+              <div className="stat-value">{totalWatchTime.toLocaleString()}</div>
+              <div className="stat-meta">Minutes in selected range</div>
+            </div>
+
+            <div className="stat-card card">
+              <div className="stat-card-header">
+                <span className="stat-label">Videos Library</span>
+                <span className="stat-icon-wrapper videos"><i className="fa-solid fa-video" /></span>
+              </div>
+              <div className="stat-value">
+                {channelMeta ? Number(channelMeta.video_count).toLocaleString() : '—'}
+              </div>
+              <div className="stat-meta">
+                {channelId === 'all' ? 'Total videos across channels' : 'Lifetime total'}
+              </div>
             </div>
           </div>
 

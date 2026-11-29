@@ -10,6 +10,12 @@ import {
 import { useAuth } from './context/AuthContext'
 import { useUI } from './context/UIContext'
 import { DOMAINS, hasAnyDomainAccess, hasDomainAccess, TRACKER_DOMAINS } from './utils/access'
+import { clientWorkspacePath, homeFor } from './utils/clientHome'
+import SignupPage from './pages/SignupPage'
+import VerifyEmailPage from './pages/VerifyEmailPage'
+import SetupPage from './pages/SetupPage'
+import DataDeletionPage from './pages/DataDeletionPage'
+import { PrivacyPage, TermsPage } from './pages/LegalPage'
 import AppShell from './layouts/AppShell'
 import ChannelLayout from './layouts/ChannelLayout'
 import ClientHomeLayout from './layouts/ClientHomeLayout'
@@ -41,17 +47,20 @@ import ClientDeliverables from './pages/ClientDeliverables'
 import ClientCredentials from './pages/ClientCredentials'
 import ClientExampleScripts from './pages/ClientExampleScripts'
 import ClientAccess from './pages/ClientAccess'
+import ClientContent from './pages/ClientContent'
+import ClientVideoCalendar from './pages/ClientVideoCalendar'
 import ClientContentPlan from './pages/ClientContentPlan'
 import ClientReportDetail from './pages/ClientReportDetail'
 import ClientReports from './pages/ClientReports'
 import ClientScripts from './pages/ClientScripts'
 import ClientPostVideo from './pages/ClientPostVideo'
 import ClientSocialGenerate from './pages/ClientSocialGenerate'
+import ClientStaticContent from './pages/ClientStaticContent'
+import ClientStaticCalendar from './pages/ClientStaticCalendar'
 import ClientSocialInstagram from './pages/ClientSocialInstagram'
 import ClientSocialFacebook from './pages/ClientSocialFacebook'
 import ClientYoutubeConnection from './pages/ClientYoutubeConnection'
 import ClientPostingMix from './pages/ClientPostingMix'
-import ClientSocialSchedule from './pages/ClientSocialSchedule'
 import ClientSocialFestivals from './pages/ClientSocialFestivals'
 import WebsiteOverview from './pages/WebsiteOverview'
 import WebsiteCollections from './pages/WebsiteCollections'
@@ -66,6 +75,7 @@ import EditTracker from './pages/EditTracker'
 import EditTrackerSettings from './pages/EditTrackerSettings'
 import ClientVideos from './pages/ClientVideos'
 import ClientsIndex from './pages/ClientsIndex'
+import ClientHome from './pages/ClientHome'
 import LoginPage from './pages/LoginPage'
 import PlugRoot from './plug/PlugRoot'
 import BotRoot from './bot/BotRoot'
@@ -104,13 +114,7 @@ function RequireAuth({ children }) {
 
 function HomeRedirect() {
   const { user } = useAuth()
-  if (user?.type === 'editor') {
-    return <Navigate to="/edit-tracker" replace />
-  }
-  if (user?.active_client_id) {
-    return <Navigate to={`/clients/${user.active_client_id}`} replace />
-  }
-  return <Navigate to="/clients" replace />
+  return <Navigate to={homeFor(user)} replace />
 }
 
 function EditorSettingsGuard({ children }) {
@@ -123,6 +127,9 @@ function EditorSettingsGuard({ children }) {
 
 function InternalOnly({ children }) {
   const { user } = useAuth()
+  if (user?.type === 'client') {
+    return <Navigate to={clientWorkspacePath(user) || '/client'} replace />
+  }
   if (user?.type === 'editor') {
     return <Navigate to="/edit-tracker" replace />
   }
@@ -144,9 +151,12 @@ function OAuthSuccessHandler() {
       const me = token ? await refreshUser() : null
       toast('YouTube channel linked successfully!', 'success')
       setSearchParams({}, { replace: true })
-      const clientId = me?.active_client_id
       navigate(
-        clientId ? `/clients/${clientId}/profile/connections/youtube` : '/clients',
+        me?.setup_complete === false
+          ? '/setup'
+          : me?.active_client_id
+            ? `/clients/${me.active_client_id}/profile/connections/youtube`
+            : homeFor(me),
         { replace: true },
       )
     })()
@@ -172,9 +182,31 @@ function GbpOAuthSuccessHandler() {
   return null
 }
 
+function ClientEntry() {
+  const { user } = useAuth()
+  if (user?.type !== 'client') {
+    return <Navigate to="/" replace />
+  }
+  const path = clientWorkspacePath(user)
+  if (path) return <Navigate to={path} replace />
+  return <ClientHome />
+}
+
 function ClientIdGuard({ children }) {
   const { clientId } = useParams()
   const { user } = useAuth()
+  if (user?.type === 'client' && user.setup_complete === false) {
+    return <Navigate to="/setup" replace />
+  }
+  if (user?.type === 'client') {
+    const rows = user.clients
+    if (Array.isArray(rows)) {
+      const path = clientWorkspacePath(user)
+      if (!path) return <Navigate to="/client" replace />
+      if (clientId !== path.split('/').pop()) return <Navigate to={path} replace />
+    }
+    return children
+  }
   if (user?.type === 'editor') {
     return children
   }
@@ -247,6 +279,10 @@ function WebsiteCollectionEntriesRedirect() {
   return <Navigate to={`/clients/${clientId}/website/entries${qs}`} replace />
 }
 
+function VideosHome() {
+  return <ClientOverview />
+}
+
 export default function App() {
   return (
     <>
@@ -254,6 +290,27 @@ export default function App() {
       <GbpOAuthSuccessHandler />
       <Routes>
         <Route path="/login" element={<LoginPage />} />
+        <Route path="/signup" element={<SignupPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
+        <Route path="/privacy" element={<PrivacyPage />} />
+        <Route path="/terms" element={<TermsPage />} />
+        <Route path="/data-deletion" element={<DataDeletionPage />} />
+        <Route
+          path="/setup"
+          element={
+            <RequireAuth>
+              <SetupPage />
+            </RequireAuth>
+          }
+        />
+        <Route
+          path="/client"
+          element={
+            <RequireAuth>
+              <ClientEntry />
+            </RequireAuth>
+          }
+        />
         <Route path="/admin" element={<AdminDashboard />} />
         <Route path="/plug/*" element={<PlugRoot />} />
         <Route path="/bot/*" element={<BotRoot />} />
@@ -328,7 +385,9 @@ export default function App() {
             </RequireAuth>
           }
         >
-          <Route index element={<ClientOverview />} />
+          <Route index element={<VideosHome />} />
+          <Route path="content" element={<ClientContent view="new" />} />
+          <Route path="calendar" element={<ClientVideoCalendar />} />
           <Route path="library" element={<ClientVideos />} />
           <Route path="post" element={<ClientPostVideo />} />
           <Route path="content-plan" element={<ClientContentPlan />} />
@@ -403,9 +462,11 @@ export default function App() {
           <Route index element={<Navigate to="generate" replace />} />
           <Route path="instagram" element={<RedirectToInstagramConnection />} />
           <Route path="facebook" element={<RedirectToFacebookConnection />} />
-          <Route path="generate" element={<ClientSocialGenerate />} />
-          <Route path="schedule" element={<ClientSocialSchedule />} />
+          <Route path="generate" element={<ClientStaticContent />} />
+          <Route path="schedule" element={<ClientStaticCalendar />} />
           <Route path="festivals" element={<ClientSocialFestivals />} />
+          {/* Legacy generate UI kept importable; Create Post uses ClientStaticContent */}
+          <Route path="generate-legacy" element={<ClientSocialGenerate />} />
         </Route>
 
         <Route

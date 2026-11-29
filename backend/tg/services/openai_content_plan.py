@@ -803,8 +803,284 @@ def stream_narrate_script_audio(*, text: str, force: bool = False):
     if not accumulated:
         raise ValueError("TTS returned empty audio.")
     save_cached(key, bytes(accumulated))
-    print(
-        f"[content-plan:tts] stream done bytes={len(accumulated)} "
-        f"cached_key={key[:12]}…",
-        flush=True,
+
+
+PIECE_SUGGEST_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "suggestions": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 4,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "line": {"type": "string"},
+                    "points": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "minItems": 3,
+                        "maxItems": 4,
+                    },
+                },
+                "required": ["line", "points"],
+            },
+        },
+    },
+    "required": ["suggestions"],
+}
+
+
+PIECE_BRAINSTORM_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "angles": {
+            "type": "array",
+            "minItems": 8,
+            "maxItems": 12,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "text": {"type": "string"},
+                    "source": {
+                        "type": "string",
+                        "enum": ["audience", "hit", "theme", "seed", "mix"],
+                    },
+                    "why": {"type": "string"},
+                },
+                "required": ["text", "source", "why"],
+            },
+        },
+    },
+    "required": ["angles"],
+}
+
+
+def brainstorm_piece(
+    *,
+    account_name: str,
+    niche: str | None,
+    sparks: dict,
+    evidence: list[dict],
+    note: str = "",
+    language: str = "english",
+    client_id: str | None = None,
+) -> dict:
+    """Diverge: many raw one-liner angles from sparks. No format lock."""
+    lang = (language or "english").strip().lower() or "english"
+    lang_rule = {
+        "english": "Write every angle and why in clear English.",
+        "hinglish": "Write every angle and why in Hinglish: natural Hindi (Devanagari) mixed with English terms.",
+        "hindi": "Write every angle and why in Hindi (Devanagari).",
+    }.get(lang, f"Write every angle and why in {lang}.")
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "You brainstorm short-form video topic angles for a creator or brand. "
+                "Go for quantity and distinct angles. Defer judgment — do not filter for polish. "
+                "Return 8 to 12 different one-line angles. "
+                "Each angle is a concrete topic or hook idea (not a full script). "
+                "Use the sparks: audience questions, the creator's own seed, hit posts to spin off, and themes. "
+                "Tag source as audience, hit, theme, seed, or mix. "
+                "why is one short sentence: audience need, proof from a hit, or goal. "
+                f"LANGUAGE (required): {lang_rule} "
+                "Do not invent metrics. Do not pick a video format or opening style."
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "account_name": account_name,
+                    "niche": niche or "",
+                    "language": lang,
+                    "sparks": sparks or {},
+                    "past_posts": (evidence or [])[:8],
+                    "extra": note or "",
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+    parsed = _call_openai(
+        messages=messages,
+        schema=PIECE_BRAINSTORM_SCHEMA,
+        schema_name="piece_brainstorm",
+        effort="low",
+        stage="piece_brainstorm",
+        metadata={"client_id": client_id},
+        timeout=90.0,
     )
+
+    def _plain(value: str) -> str:
+        return value.replace("\u2014", ", ").replace("\u2013", ", ").strip()
+
+    allowed = {"audience", "hit", "theme", "seed", "mix"}
+    angles = []
+    for row in parsed.get("angles") or []:
+        if not isinstance(row, dict):
+            continue
+        text = _plain(str(row.get("text") or ""))
+        if not text:
+            continue
+        source = str(row.get("source") or "mix").strip().lower()
+        if source not in allowed:
+            source = "mix"
+        why = _plain(str(row.get("why") or "")) or "Worth exploring."
+        angles.append({"text": text, "source": source, "why": why})
+    if len(angles) < 6:
+        raise ValueError("The brainstorm returned too few angles.")
+    return {"angles": angles[:12]}
+
+
+def suggest_piece(
+    *,
+    doctor_name: str,
+    specialty: str | None,
+    cluster: str,
+    video_type: str,
+    fmt: str,
+    opening: str = "",
+    evidence: list[dict],
+    note: str = "",
+    language: str = "english",
+    client_id: str | None = None,
+) -> dict:
+    """Three or four video ideas, each with a main line and cover points."""
+    lang = (language or "english").strip().lower() or "english"
+    lang_rule = {
+        "english": "Write every line and point in clear English.",
+        "hinglish": "Write every line and point in Hinglish: natural Hindi (Devanagari) mixed with English terms.",
+        "hindi": "Write every line and point in Hindi (Devanagari).",
+    }.get(lang, f"Write every line and point in {lang}.")
+    messages = [
+        {
+            "role": "system",
+            "content": (
+                "Plan short-form videos for this account from their past posts and the chosen idea. "
+                "Return 3 or 4 different suggestions. "
+                "Each suggestion has one main line and 3 or 4 short points the video should cover. "
+                "The suggestions must be different angles, not the same line rewritten. "
+                "Use the topic, the video type, the opening style, and the evidence. "
+                "Do not invent view counts or claims that are not in the evidence. "
+                f"LANGUAGE (required): {lang_rule} "
+                "If extra asks to change one suggestion, change only that one and keep the others."
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "account_name": doctor_name,
+                    "niche": specialty or "",
+                    "language": lang,
+                    "topic": cluster,
+                    "video_type": video_type,
+                    "format": fmt,
+                    "opening": opening,
+                    "past_posts": evidence[:8],
+                    "extra": note or "",
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+    parsed = _call_openai(
+        messages=messages,
+        schema=PIECE_SUGGEST_SCHEMA,
+        schema_name="piece_suggestion",
+        effort="low",
+        stage="piece_suggest",
+        metadata={"client_id": client_id},
+        timeout=90.0,
+    )
+    def _plain(value: str) -> str:
+        return value.replace("\u2014", ", ").replace("\u2013", ", ").strip()
+
+    ideas = []
+    for row in (parsed.get("suggestions") or [])[:4]:
+        if not isinstance(row, dict):
+            continue
+        line = _plain(str(row.get("line") or ""))
+        points = [_plain(str(p)) for p in (row.get("points") or []) if str(p).strip()][:4]
+        if line:
+            ideas.append({"line": line, "points": points})
+    if len(ideas) < 3:
+        raise ValueError("The suggestion generator returned fewer than 3 ideas.")
+    return {"suggestions": ideas}
+
+
+def script_one_piece(
+    *,
+    doctor_name: str,
+    doctor_designation: str,
+    doctor_location: str | None,
+    specialty: str | None,
+    description: str | None,
+    cluster: str,
+    video_type: str,
+    fmt: str,
+    opening: str = "",
+    line: str,
+    points: list[str],
+    examples: list[str] | None = None,
+    language: str = "",
+    client_id: str | None = None,
+) -> str:
+    """One spoken script via the content-plan script generator. Does not save a plan."""
+    from uuid import uuid4
+
+    from backend.tg.services.content_formats import normalize_video_type
+
+    item_id = str(uuid4())
+    short = (fmt or "Short").strip() == "Short"
+    resolved_type = normalize_video_type(video_type, "Short" if short else "Long")
+    structure_note = (
+        "STRUCTURE (required labels, not spoken aloud): "
+        "[0-8s] HOOK then [8-20s] INTRODUCTION then [20-40s] EXPLANATION then [40-60s] CTA. "
+        "Never label sections Opening, Middle, or Close. "
+        "HOOK = scroll-stop first lines. INTRODUCTION = greeting + identity + topic invite. "
+        "EXPLANATION = the teaching. CTA = one clear next step."
+        if short
+        else (
+            "STRUCTURE: use timed labels from the template (HOOK / INTRODUCTION / EXPLANATION / CTA style). "
+            "Never label sections Opening, Middle, or Close."
+        )
+    )
+    lang = (language or "").strip()
+    lang_note = f" Write the spoken script in {lang}." if lang else ""
+    rows = generate_scripts_batch(
+        items=[
+            {
+                "id": item_id,
+                "topic_text": cluster,
+                "format": "Short" if short else "Long",
+                "video_type": resolved_type,
+                "title_en": line,
+                "title_hinglish": line,
+                "working_title": line,
+                "reasoning": (
+                    f"Opening style: {opening}. Cover: {' '.join(points)}. "
+                    f"{structure_note}{lang_note}"
+                ),
+            }
+        ],
+        doctor_name=doctor_name,
+        doctor_designation=doctor_designation,
+        doctor_location=doctor_location,
+        specialty=specialty,
+        description=description,
+        client_id=client_id,
+        examples=examples or [],
+    )
+    match = next((row for row in rows if (row.get("id") or "") == item_id), rows[0] if rows else None)
+    script = (match or {}).get("script") or ""
+    script = script.replace("\u2014", ". ").replace("\u2013", ", ").strip()
+    if not script:
+        raise ValueError("The script generator returned an empty script.")
+    return script

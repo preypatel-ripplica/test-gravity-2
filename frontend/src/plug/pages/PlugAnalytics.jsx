@@ -176,6 +176,7 @@ export default function PlugAnalytics() {
   return (
     <InstagramAnalyticsDashboard
       fetchAnalytics={(range) => plugApi.analytics(token, range)}
+      fetchInsights={(range) => plugApi.analyticsInsights(token, range)}
       onDisconnect={handleDisconnect}
       disconnecting={connecting}
       onLoaded={(data) => {

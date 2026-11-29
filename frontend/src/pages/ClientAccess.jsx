@@ -10,7 +10,6 @@ const DOMAIN_OPTIONS = [
   { value: 'videos', label: 'Videos', icon: 'fa-solid fa-video', hint: 'Content plan, scripts, YouTube' },
   { value: 'socialmedia', label: 'Social', icon: 'fa-solid fa-share-nodes', hint: 'Instagram & Facebook' },
   { value: 'website', label: 'Website', icon: 'fa-solid fa-globe', hint: 'CMS collections & media' },
-  { value: 'whatsappbot', label: 'WhatsApp', icon: 'fa-brands fa-whatsapp', hint: 'WhatsApp bot' },
 ]
 
 const EMPTY_INVITE = {

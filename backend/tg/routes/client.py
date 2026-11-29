@@ -1,7 +1,7 @@
 from __future__ import annotations
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response, StreamingResponse
 
 from backend.tg import schemas
@@ -227,7 +227,7 @@ def client_scrape_profile(
         )
 
     try:
-        print("[topics:route] scrape-profile → generate_auto_topics …", flush=True)
+        print("[topics:route] scrape-profile -> generate_auto_topics", flush=True)
         auto_topics, meta = profession_for(body.client_id, current_user["username"]).seed_keywords(
             mode="suggest",
             client_id=client.get("id"),
@@ -559,7 +559,7 @@ def client_content_plan_map(
     body: schemas.ClientContentPlanMapRequest,
     current_user: dict = Depends(get_current_user),
 ):
-    """1st call: map library videos → keywords and persist Long/Short analysis."""
+    """1st call: map library videos ? keywords and persist Long/Short analysis."""
     try:
         result = profession_for(body.client_id, current_user["username"]).map_videos(
             current_user["username"],
@@ -650,6 +650,163 @@ def client_content_plan_generate_scripts(
             detail=str(exc),
         ) from exc
     return _content_plan_response(current_user["username"], result)
+
+
+def _piece_client(body: dict, current_user: dict) -> dict:
+    client_id = (body or {}).get("client_id")
+    if not client_id:
+        raise HTTPException(status_code=400, detail="client_id is required")
+    client = fetch_client_doc(client_id, username=current_user["username"])
+    if not client:
+        raise HTTPException(status_code=404, detail="Client not found")
+    return client
+
+
+def _spoken_designation(client: dict, profile: dict, specialty: str | None) -> str:
+    designation = (profile.get("doctor_designation") or "").strip()
+    if designation and designation != "[Designation]":
+        return designation
+    return (specialty or "").strip() or "doctor"
+
+
+@router.post("/client.piece.brainstorm")
+def client_piece_brainstorm(
+    body: dict = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    """Diverge many raw topic angles from sparks. Does not lock format or write a plan."""
+    from backend.tg.professions import profession_for
+    from backend.tg.services.content_plan import _doctor_profile, _planning_specialty
+    from backend.tg.services.openai_content_plan import brainstorm_piece
+
+    body = body or {}
+    client = _piece_client(body, current_user)
+    profile = _doctor_profile(client)
+    try:
+        return profession_for(body.get("client_id"), current_user["username"])._run(
+            brainstorm_piece,
+            account_name=profile["doctor_name"],
+            niche=_planning_specialty(client),
+            sparks=body.get("sparks") or {},
+            evidence=body.get("evidence") or [],
+            note=(body.get("note") or "").strip(),
+            language=(body.get("language") or "english").strip() or "english",
+            client_id=body.get("client_id"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/client.piece.suggest")
+def client_piece_suggest(
+    body: dict = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    """One line and cover points. Does not write the content plan."""
+    from backend.tg.professions import profession_for
+    from backend.tg.services.content_plan import _doctor_profile, _planning_specialty
+    from backend.tg.services.openai_content_plan import suggest_piece
+
+    body = body or {}
+    client = _piece_client(body, current_user)
+    profile = _doctor_profile(client)
+    try:
+        return profession_for(body.get("client_id"), current_user["username"])._run(
+            suggest_piece,
+            doctor_name=profile["doctor_name"],
+            specialty=_planning_specialty(client),
+            cluster=(body.get("cluster") or "").strip(),
+            video_type=(body.get("video_type") or "").strip(),
+            fmt=(body.get("format") or "Short").strip(),
+            opening=(body.get("opening") or "").strip(),
+            evidence=body.get("evidence") or [],
+            note=(body.get("note") or "").strip(),
+            language=(body.get("language") or "english").strip() or "english",
+            client_id=body.get("client_id"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/client.piece.script")
+def client_piece_script(
+    body: dict = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    """One spoken script from the content-plan generator. Does not write the plan."""
+    from backend.tg.professions import profession_for
+    from backend.tg.services.content_plan import _doctor_profile, _planning_specialty
+    from backend.tg.services.openai_content_plan import script_one_piece
+
+    body = body or {}
+    client = _piece_client(body, current_user)
+    profile = _doctor_profile(client)
+    specialty = _planning_specialty(client)
+    points = [str(p).strip() for p in (body.get("points") or []) if str(p).strip()]
+    try:
+        script = profession_for(body.get("client_id"), current_user["username"])._run(
+            script_one_piece,
+            doctor_name=profile["doctor_name"],
+            doctor_designation=_spoken_designation(client, profile, specialty),
+            doctor_location=profile.get("doctor_location") or None,
+            specialty=specialty,
+            description=client.get("description"),
+            cluster=(body.get("cluster") or "").strip(),
+            video_type=(body.get("video_type") or "").strip(),
+            fmt=(body.get("format") or "Short").strip(),
+            opening=(body.get("opening") or "").strip(),
+            line=(body.get("line") or "").strip(),
+            points=points,
+            examples=_clean_example_scripts(client.get("example_scripts")),
+            language=(body.get("language") or "").strip(),
+            client_id=body.get("client_id"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"script": script}
+
+
+@router.post("/client.piece.refine")
+def client_piece_refine(
+    body: dict = Body(default=None),
+    current_user: dict = Depends(get_current_user),
+):
+    """Rewrite one paragraph of a script with the existing refine prompt."""
+    from backend.tg.professions import profession_for
+    from backend.tg.services.content_plan import _doctor_profile, _planning_specialty
+    from backend.tg.services.openai_content_plan import refine_single_script
+
+    body = body or {}
+    client = _piece_client(body, current_user)
+    profile = _doctor_profile(client)
+    specialty = _planning_specialty(client)
+    label = (body.get("section") or "this paragraph").strip()
+    instruction = (body.get("user_prompt") or "").strip()
+    if not instruction:
+        raise HTTPException(status_code=400, detail="user_prompt is required")
+    prompt = (
+        f"Change only the {label} paragraph. Keep every other paragraph. "
+        f"The user's request: {instruction}"
+    )
+    try:
+        result = profession_for(body.get("client_id"), current_user["username"])._run(
+            refine_single_script,
+            script=(body.get("script") or "").strip(),
+            user_prompt=prompt,
+            format=(body.get("format") or "Short").strip(),
+            video_type=(body.get("video_type") or "").strip(),
+            topic_text=(body.get("cluster") or "").strip(),
+            title_hinglish=(body.get("line") or "").strip(),
+            doctor_name=profile["doctor_name"],
+            doctor_designation=_spoken_designation(client, profile, specialty),
+            doctor_location=profile.get("doctor_location") or None,
+            specialty=specialty,
+            client_id=body.get("client_id"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    script = (result.get("script") or "").replace("\u2014", ". ").replace("\u2013", ", ").strip()
+    return {"script": script}
 
 
 def _clean_example_scripts(raw) -> list[str]:

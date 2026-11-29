@@ -242,17 +242,34 @@ def parse_keyword_items(body: dict) -> list[dict]:
     return rows
 
 
+_ADS_KEYWORD_CHARS = 80
+_ADS_KEYWORD_WORDS = 10
+
+
+def ads_keywords(values: list[str]) -> list[str]:
+    """Google Ads rejects a keyword over 80 characters or 10 words. Split joined service names."""
+    cleaned = []
+    seen = set()
+    for value in values or []:
+        parts = re.split(r"[,;/|]+", str(value or ""))
+        for part in parts:
+            text = re.sub(r"\s+", " ", part).strip(" .,-")
+            words = text.split()
+            if len(words) > _ADS_KEYWORD_WORDS:
+                text = " ".join(words[:_ADS_KEYWORD_WORDS])
+            if len(text) > _ADS_KEYWORD_CHARS:
+                text = text[:_ADS_KEYWORD_CHARS].rsplit(" ", 1)[0].strip()
+            key = text.lower()
+            if text and len(text) <= _ADS_KEYWORD_CHARS and key not in seen:
+                seen.add(key)
+                cleaned.append(text)
+    return cleaned
+
+
 def discover_keywords(seeds: list[str], *, location_name: str, poster: Callable | None = None) -> list[dict]:
     """Call keywords_for_keywords. `poster` is injectable in tests."""
     send = poster or post_json
-    cleaned = []
-    seen = set()
-    for seed in seeds:
-        text = re.sub(r"\s+", " ", seed or "").strip()
-        key = text.lower()
-        if text and key not in seen:
-            seen.add(key)
-            cleaned.append(text)
+    cleaned = ads_keywords(seeds)
     if not cleaned:
         return []
     found = []

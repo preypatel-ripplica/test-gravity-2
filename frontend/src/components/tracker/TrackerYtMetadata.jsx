@@ -86,8 +86,8 @@ export default function TrackerYtMetadata({ card, weekContext, onChange }) {
     setGenerateLanguages((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]))
   }
 
-  function applyLocales(nextLocales, topicId) {
-    onChange(maybeAdvanceStage({
+  async function applyLocales(nextLocales, topicId) {
+    await onChange(maybeAdvanceStage({
       ...card,
       ...(topicId ? { topic_id: topicId } : {}),
       yt_locales: nextLocales || card.yt_locales || {},
@@ -95,7 +95,7 @@ export default function TrackerYtMetadata({ card, weekContext, onChange }) {
   }
 
   async function refreshCardLocales(nextLocales, topicId) {
-    if (topicId || (nextLocales && localeHasTitle(nextLocales))) applyLocales(nextLocales, topicId)
+    if (topicId || (nextLocales && localeHasTitle(nextLocales))) await applyLocales(nextLocales, topicId)
     try {
       const result = await reloadWeek?.()
       const saved = (result?.tracker?.cards || []).find((row) => row.id === card.id)

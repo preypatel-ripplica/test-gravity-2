@@ -81,14 +81,14 @@ export default function SocialMediaLayout() {
               className={({ isActive }) => `menu-item ${isActive ? 'active' : ''}`}
             >
               <i className="fa-solid fa-wand-magic-sparkles" />
-              <span>Generate Post</span>
+              <span>Create Post</span>
             </NavLink>
             <NavLink
               to={`/clients/${clientId}/social/schedule`}
               className={({ isActive }) => `menu-item ${isActive ? 'active' : ''}`}
             >
-              <i className="fa-solid fa-calendar-alt" />
-              <span>Publishing Schedule</span>
+              <i className="fa-solid fa-calendar-days" />
+              <span>Calendar</span>
             </NavLink>
             <NavLink
               to={`/clients/${clientId}/social/festivals`}

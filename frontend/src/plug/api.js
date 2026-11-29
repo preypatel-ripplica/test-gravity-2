@@ -79,6 +79,8 @@ const plugApi = {
   getInstagramConnectUrl: (token) => plugFetch('/plug/instagram.connect-url', { token }),
   disconnectInstagram: (token) => plugFetch('/plug/instagram.disconnect', { token }),
   analytics: (token, { since, until } = {}) => plugFetch('/plug/analytics.get', { token, body: { since, until } }),
+  analyticsInsights: (token, { since, until } = {}) =>
+    plugFetch('/plug/analytics.insights', { token, body: { since, until } }),
   searchTopics: (token, { language, prompt } = {}) =>
     plugFetch('/plug/topics.search', { token, body: { language: language || 'english', prompt: prompt || '' } }),
   listTopics: (token) => plugFetch('/plug/topics.list', { token }),

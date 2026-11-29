@@ -1,7 +1,8 @@
 import { useState } from 'react'
-import { Navigate, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate } from 'react-router-dom'
 import PlugMark from '../plug/components/PlugMark'
 import { useAuth } from '../context/AuthContext'
+import { homeFor } from '../utils/clientHome'
 
 export default function LoginPage() {
   const { login, token, user, loading } = useAuth()
@@ -10,12 +11,6 @@ export default function LoginPage() {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [submitting, setSubmitting] = useState(false)
-
-  function homeFor(me) {
-    if (me?.type === 'editor') return '/edit-tracker'
-    if (me?.active_client_id) return `/clients/${me.active_client_id}`
-    return '/clients'
-  }
 
   if (!loading && token && user) {
     return <Navigate to={homeFor(user)} replace />
@@ -76,9 +71,19 @@ export default function LoginPage() {
               {submitting ? 'Signing in...' : 'Sign in'}
             </button>
           </form>
+          <p className="login-switch">
+            <Link to="/signup">Create an account</Link>
+          </p>
         </div>
 
-        <p className="login-footer">PLUG &nbsp;·&nbsp; BY RIPPLICA</p>
+        <p className="login-footer">
+          PLUG &nbsp;·&nbsp; BY RIPPLICA
+          <span className="legal-links">
+            <Link to="/privacy">Privacy</Link>
+            <Link to="/terms">Terms</Link>
+            <Link to="/data-deletion">Data deletion</Link>
+          </span>
+        </p>
       </div>
     </div>
   )

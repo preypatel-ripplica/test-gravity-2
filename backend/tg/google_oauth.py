@@ -1,6 +1,6 @@
 from __future__ import annotations
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 
 os.environ.setdefault("OAUTHLIB_RELAX_TOKEN_SCOPE", "1")
 
@@ -32,11 +32,17 @@ SCOPES = [
     "https://www.googleapis.com/auth/yt-analytics.readonly",
 ]
 
+IDENTITY_SCOPES = [
+    "openid",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/userinfo.profile",
+]
+
 _pkce_store: dict = {}
 
 
-def get_google_flow() -> Flow:
-    client_config = {
+def _google_client_config() -> dict:
+    return {
         "web": {
             "client_id": settings.GOOGLE_CLIENT_ID,
             "client_secret": settings.GOOGLE_CLIENT_SECRET,
@@ -45,7 +51,15 @@ def get_google_flow() -> Flow:
         }
     }
 
-    flow = Flow.from_client_config(client_config=client_config, scopes=SCOPES)
+
+def get_google_flow() -> Flow:
+    flow = Flow.from_client_config(client_config=_google_client_config(), scopes=SCOPES)
+    flow.redirect_uri = settings.GOOGLE_REDIRECT_URI
+    return flow
+
+
+def get_identity_flow() -> Flow:
+    flow = Flow.from_client_config(client_config=_google_client_config(), scopes=IDENTITY_SCOPES)
     flow.redirect_uri = settings.GOOGLE_REDIRECT_URI
     return flow
 
@@ -225,6 +239,73 @@ def google_login(
     return {"authorization_url": authorization_url}
 
 
+@router.get("/auth.google.start")
+def auth_google_start():
+    if not (settings.GOOGLE_CLIENT_ID or "").strip() or not (settings.GOOGLE_CLIENT_SECRET or "").strip():
+        raise HTTPException(status_code=400, detail="Google sign-in is not configured")
+    state_token = create_access_token(
+        data={"sub": "signup", "purpose": "google-signup"},
+        expires_delta=timedelta(minutes=15),
+    )
+    flow = get_identity_flow()
+    authorization_url, _state = flow.authorization_url(
+        access_type="online",
+        prompt="select_account",
+        state=state_token,
+    )
+    code_verifier = (
+        getattr(flow, "code_verifier", None)
+        or getattr(flow.oauth2session, "code_verifier", None)
+        or getattr(flow.oauth2session, "_code_verifier", None)
+    )
+    if code_verifier:
+        _pkce_store[state_token] = code_verifier
+    return RedirectResponse(authorization_url)
+
+
+def _finish_google_signup(code: str, state: str) -> RedirectResponse:
+    import requests
+
+    from backend.main.signup import complete_google_account, issue_login_code
+
+    frontend = settings.FRONTEND_URL.rstrip("/")
+    code_verifier = _pkce_store.pop(state, None)
+    flow = get_identity_flow()
+    try:
+        if code_verifier:
+            flow.fetch_token(code=code, code_verifier=code_verifier)
+        else:
+            flow.fetch_token(code=code)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[signup] google token exchange failed: {exc}", flush=True)
+        return RedirectResponse(f"{frontend}/signup?google_auth=error")
+    credentials = flow.credentials
+    try:
+        info = requests.get(
+            "https://www.googleapis.com/oauth2/v3/userinfo",
+            headers={"Authorization": f"Bearer {credentials.token}"},
+            timeout=20,
+        )
+        info.raise_for_status()
+        profile = info.json()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[signup] google profile failed: {exc}", flush=True)
+        return RedirectResponse(f"{frontend}/signup?google_auth=error")
+    if profile.get("email_verified") is False:
+        return RedirectResponse(f"{frontend}/signup?google_auth=unverified")
+    try:
+        user = complete_google_account(
+            str(profile.get("email") or ""),
+            str(profile.get("name") or ""),
+            str(profile.get("sub") or ""),
+        )
+    except HTTPException as exc:
+        print(f"[signup] google account failed: {exc.detail}", flush=True)
+        return RedirectResponse(f"{frontend}/signup?google_auth=error")
+    code_value = issue_login_code(user["id"])
+    return RedirectResponse(f"{frontend}/signup?google_code={code_value}")
+
+
 # Google redirects browsers with GET — this cannot be POST.
 @router.get("/google.callback")
 def google_callback(
@@ -233,8 +314,10 @@ def google_callback(
 ):
     try:
         payload = jwt.decode(state, settings.SECRET_KEY, algorithms=[settings.JWT_ALGORITHM])
-        username: str = payload.get("sub")
         purpose: str = payload.get("purpose")
+        if purpose == "google-signup":
+            return _finish_google_signup(code, state)
+        username: str = payload.get("sub")
         client_id: str = payload.get("client_id")
         if username is None or purpose != "google-oauth" or not client_id:
             raise HTTPException(status_code=400, detail="Invalid state token parameters")

@@ -183,6 +183,8 @@ def auth_login(body: LoginBody):
         raise HTTPException(401, "Invalid email or password")
     if not user.get("is_active", True):
         raise HTTPException(403, "User is inactive")
+    if user.get("email_verified") is False:
+        raise HTTPException(403, "Verify your email before signing in")
     return {"token": create_token(user), "user": public_user(user)}
 
 

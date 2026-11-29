@@ -99,6 +99,7 @@ export default function ClientLayout() {
   const clientBase = `/clients/${clientId}`
   const base = `${clientBase}/videos`
   const inChannel = !!activeChannelId
+  const isClient = user?.type === 'client'
 
   return (
     <div className="dashboard">
@@ -127,20 +128,36 @@ export default function ClientLayout() {
           {!inChannel && (
             <NavSection title="Client">
               <NavItem to={base} end icon={<i className="fa-solid fa-chart-pie" />}>
-                Analytics
+                {isClient ? 'Dashboard' : 'Analytics'}
               </NavItem>
-              <NavItem to={`${base}/library`} icon={<i className="fa-solid fa-film" />}>
-                Videos
-              </NavItem>
-              <NavItem to={`${base}/post`} icon={<i className="fa-solid fa-upload" />}>
-                Post Video
-              </NavItem>
-              <NavItem to={`${base}/content-plan`} icon={<i className="fa-solid fa-lightbulb" />}>
-                Content Plan
-              </NavItem>
-              <NavItem to={`${base}/reports`} icon={<i className="fa-solid fa-file-lines" />}>
-                Reports
-              </NavItem>
+              {isClient ? (
+                <>
+                  <NavItem to={`${base}/content`} icon={<i className="fa-solid fa-clapperboard" />}>
+                    Content
+                  </NavItem>
+                  <NavItem to={`${base}/calendar`} icon={<i className="fa-solid fa-calendar-days" />}>
+                    Calendar
+                  </NavItem>
+                </>
+              ) : (
+                <>
+                  <NavItem to={`${base}/library`} icon={<i className="fa-solid fa-film" />}>
+                    Videos
+                  </NavItem>
+                  <NavItem to={`${base}/post`} icon={<i className="fa-solid fa-upload" />}>
+                    Post Video
+                  </NavItem>
+                  <NavItem to={`${base}/content-plan`} icon={<i className="fa-solid fa-lightbulb" />}>
+                    Content Plan
+                  </NavItem>
+                  <NavItem to={`${base}/calendar`} icon={<i className="fa-solid fa-calendar-days" />}>
+                    Calendar
+                  </NavItem>
+                  <NavItem to={`${base}/reports`} icon={<i className="fa-solid fa-file-lines" />}>
+                    Reports
+                  </NavItem>
+                </>
+              )}
             </NavSection>
           )}
 

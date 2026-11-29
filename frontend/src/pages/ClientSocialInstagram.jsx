@@ -10,7 +10,7 @@ import { useUI } from '../context/UIContext'
 export default function ClientSocialInstagram() {
   const { client, clientId } = useOutletContext()
   const { token } = useAuth()
-  const { toast } = useUI()
+  const { toast, confirm } = useUI()
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [loading, setLoading] = useState(true)
@@ -18,6 +18,7 @@ export default function ClientSocialInstagram() {
   const [connecting, setConnecting] = useState(false)
   const [config, setConfig] = useState(null)
   const [form, setForm] = useState({ app_id: '', app_secret: '' })
+  const [showAdvanced, setShowAdvanced] = useState(false)
 
   const loadConfig = useCallback(async () => {
     setLoading(true)
@@ -25,9 +26,10 @@ export default function ClientSocialInstagram() {
       const data = await api.getInstagramConfig(token, clientId)
       setConfig(data)
       setForm({
-        app_id: data.app_id || '',
+        app_id: data.uses_platform_app ? '' : data.app_id || '',
         app_secret: '',
       })
+      if (!data.uses_platform_app && data.app_id) setShowAdvanced(true)
     } catch (err) {
       toast(`Failed to load Instagram config: ${err.message}`, 'error')
     } finally {
@@ -53,7 +55,10 @@ export default function ClientSocialInstagram() {
     try {
       const data = await api.saveInstagramConfig(token, clientId, form)
       setConfig(data)
-      setForm({ app_id: data.app_id || '', app_secret: '' })
+      setForm({
+        app_id: data.uses_platform_app ? '' : data.app_id || '',
+        app_secret: '',
+      })
       toast('Instagram app configuration saved.', 'success')
     } catch (err) {
       toast(err.message, 'error')
@@ -73,6 +78,22 @@ export default function ClientSocialInstagram() {
     }
   }
 
+  async function handleDisconnect() {
+    const ok = await confirm({
+      title: 'Disconnect Instagram?',
+      message: 'Plug will stop publishing and reading insights for this account until you connect again.',
+      isDanger: true,
+    })
+    if (!ok) return
+    try {
+      const data = await api.disconnectInstagram(token, clientId)
+      setConfig(data)
+      toast('Instagram disconnected.', 'success')
+    } catch (err) {
+      toast(err.message, 'error')
+    }
+  }
+
   async function copyCallback() {
     const value = config?.redirect_uri || ''
     if (!value) return
@@ -81,6 +102,7 @@ export default function ClientSocialInstagram() {
   }
 
   const connected = !!config?.connection?.connected
+  const canConnect = Boolean(config?.app_id && config?.has_app_secret)
 
   return (
     <>
@@ -98,7 +120,7 @@ export default function ClientSocialInstagram() {
             ]}
           />
           <h1>Instagram</h1>
-          <p>Configure this client&apos;s Instagram app and connect their Instagram account.</p>
+          <p>Connect the Instagram account Plug uses to publish and show insights.</p>
         </div>
         <div className="connection-status-pill">
           <span className={`status-dot ${connected ? 'connected' : 'disconnected'}`} />
@@ -115,55 +137,6 @@ export default function ClientSocialInstagram() {
         </div>
       ) : (
         <div className="social-settings-grid">
-          <form className="card profile-form social-card" onSubmit={handleSave}>
-            <section className="profile-section">
-              <h2>Instagram App Configuration</h2>
-              <p className="profile-section-desc">
-                Each client uses their own Instagram app credentials. The app secret is saved server-side
-                and is never returned after saving.
-              </p>
-
-              <div className="input-grid">
-                <label className="input-group">
-                  <span>Instagram App ID</span>
-                  <input
-                    value={form.app_id}
-                    onChange={(event) => setForm((prev) => ({ ...prev, app_id: event.target.value }))}
-                    placeholder="1234567890"
-                  />
-                </label>
-                <label className="input-group">
-                  <span>Instagram App Secret</span>
-                  <input
-                    type="password"
-                    value={form.app_secret}
-                    onChange={(event) =>
-                      setForm((prev) => ({ ...prev, app_secret: event.target.value }))
-                    }
-                    placeholder={config?.has_app_secret ? 'Saved. Enter only to replace.' : 'App secret'}
-                  />
-                </label>
-              </div>
-
-              <div className="callback-box">
-                <div>
-                  <span>OAuth Callback URL</span>
-                  <strong>{config?.redirect_uri}</strong>
-                </div>
-                <button type="button" className="btn btn-secondary btn-sm" onClick={copyCallback}>
-                  <i className="fa-solid fa-copy" /> Copy
-                </button>
-              </div>
-
-              <div className="form-actions">
-                <button type="submit" className="btn btn-primary" disabled={saving}>
-                  <i className={`fa-solid ${saving ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`} />
-                  {saving ? 'Saving…' : 'Save Configuration'}
-                </button>
-              </div>
-            </section>
-          </form>
-
           <section className="card profile-form social-card">
             <div className="profile-section">
               <h2>Instagram Account</h2>
@@ -182,21 +155,95 @@ export default function ClientSocialInstagram() {
                 </div>
               ) : (
                 <p className="profile-section-desc">
-                  Save the Instagram app credentials first, then connect the client&apos;s Instagram
-                  Business or Creator account.
+                  Connect an Instagram Professional (Business or Creator) account. Plug uses this for
+                  publishing and analytics.
                 </p>
               )}
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={handleConnect}
-                disabled={connecting || !config?.app_id || !config?.has_app_secret}
-              >
-                <i className={`${connecting ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-instagram'}`} />
-                {connected ? 'Reconnect Instagram' : 'Connect Instagram'}
-              </button>
+              <div className="form-actions" style={{ marginTop: '1rem', gap: 8, display: 'flex', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleConnect}
+                  disabled={connecting || !canConnect}
+                >
+                  <i className={`${connecting ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-instagram'}`} />
+                  {connected ? 'Reconnect Instagram' : 'Connect Instagram'}
+                </button>
+                {connected ? (
+                  <button type="button" className="btn btn-danger" onClick={handleDisconnect}>
+                    <i className="fa-solid fa-plug-circle-xmark" />
+                    Disconnect Instagram
+                  </button>
+                ) : null}
+              </div>
+              {!canConnect ? (
+                <p className="profile-section-desc" style={{ marginTop: 12 }}>
+                  Platform Meta app credentials are missing. Set META_APP_ID and META_APP_SECRET, or add a
+                  client app under Advanced.
+                </p>
+              ) : config?.uses_platform_app ? (
+                <p className="profile-section-desc" style={{ marginTop: 12 }}>
+                  Using the platform Meta app (App ID {config.app_id}).
+                </p>
+              ) : null}
             </div>
           </section>
+
+          <form className="card profile-form social-card" onSubmit={handleSave}>
+            <section className="profile-section">
+              <h2>Advanced app override</h2>
+              <p className="profile-section-desc">
+                Optional. Leave blank to use the platform Meta app. Only needed if this client must use a
+                different Instagram app.
+              </p>
+              {!showAdvanced ? (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAdvanced(true)}>
+                  Show advanced
+                </button>
+              ) : (
+                <>
+                  <div className="input-grid">
+                    <label className="input-group">
+                      <span>Instagram App ID</span>
+                      <input
+                        value={form.app_id}
+                        onChange={(event) => setForm((prev) => ({ ...prev, app_id: event.target.value }))}
+                        placeholder="1234567890"
+                      />
+                    </label>
+                    <label className="input-group">
+                      <span>Instagram App Secret</span>
+                      <input
+                        type="password"
+                        value={form.app_secret}
+                        onChange={(event) =>
+                          setForm((prev) => ({ ...prev, app_secret: event.target.value }))
+                        }
+                        placeholder={config?.has_app_secret ? 'Saved. Enter only to replace.' : 'App secret'}
+                      />
+                    </label>
+                  </div>
+
+                  <div className="callback-box">
+                    <div>
+                      <span>OAuth Callback URL</span>
+                      <strong>{config?.redirect_uri}</strong>
+                    </div>
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={copyCallback}>
+                      <i className="fa-solid fa-copy" /> Copy
+                    </button>
+                  </div>
+
+                  <div className="form-actions">
+                    <button type="submit" className="btn btn-primary" disabled={saving || !form.app_id.trim()}>
+                      <i className={`fa-solid ${saving ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`} />
+                      {saving ? 'Saving…' : 'Save override'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </section>
+          </form>
         </div>
       )}
     </>

@@ -20,7 +20,13 @@ export default function ClientHub() {
     <>
       <header className="content-header">
         <div className="greeting">
-          <Breadcrumbs items={[{ label: 'Clients', to: '/clients' }, { label: client?.name || 'Client' }]} />
+          <Breadcrumbs
+            items={
+              user?.type === 'client'
+                ? [{ label: client?.name || 'Client' }]
+                : [{ label: 'Clients', to: '/clients' }, { label: client?.name || 'Client' }]
+            }
+          />
           <p className="page-kicker">Client</p>
           <h1>{client?.name || 'Client'}</h1>
           <p>Choose the workspace you want to manage.</p>
@@ -100,17 +106,6 @@ export default function ClientHub() {
             <p>Listing, reviews, posts, photos, and search recommendations for this client.</p>
           </div>
           <span className="btn btn-primary btn-sm">Open Google Business</span>
-        </Link>
-
-        <Link to="/bot" className="workspace-card card">
-          <div className="workspace-card-icon whatsapp">
-            <i className="fa-brands fa-whatsapp" />
-          </div>
-          <div className="workspace-card-body">
-            <h2>WhatsApp</h2>
-            <p>Inbox, leads, templates, broadcasts, and calls.</p>
-          </div>
-          <span className="btn btn-primary btn-sm">Open WhatsApp</span>
         </Link>
       </div>
     </>

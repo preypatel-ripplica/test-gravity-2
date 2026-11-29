@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pymongo.errors import AutoReconnect, NetworkTimeout, ServerSelectionTimeoutError
 
+from backend.main.signup import router as signup_router
 from backend.bot.lifecycle import start_bot_workers, stop_bot_workers
 from backend.bot.routes import router as bot_router
 from backend.trackers.crudl import router as trackers_router
@@ -109,6 +110,7 @@ async def mongo_transient_handler(_request: Request, exc: Exception):
 
 # Core auth / project CRUDL
 app.include_router(main_router)
+app.include_router(signup_router)
 
 # TG Videos + Social parity (takes precedence for shared path names)
 app.include_router(google_oauth_router)

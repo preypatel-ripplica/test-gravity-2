@@ -1,11 +1,16 @@
-import { NavLink, Outlet, useNavigate } from 'react-router-dom'
+import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom'
 import BrandLockup from '../components/BrandLockup'
 import { useAuth } from '../context/AuthContext'
+import { homeFor } from '../utils/clientHome'
 
 export default function AppShell() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const isEditor = user?.type === 'editor'
+
+  if (user?.type === 'client') {
+    return <Navigate to={homeFor(user)} replace />
+  }
 
   function handleLogout() {
     logout()

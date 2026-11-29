@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import DelayProofModal from './DelayProofModal'
+import ClientTrackerCard from './ClientTrackerCard'
 import TrackerCard from './TrackerCard'
 import {
   ADDABLE_CARD_TYPES,
@@ -31,6 +32,7 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
   const { token, user } = useAuth()
   const actor = user?.username || ''
   const isEditor = user?.type === 'editor'
+  const isClient = user?.type === 'client'
   const { toast } = useUI()
   const [cards, setCards] = useState([])
   const [weekSlots, setWeekSlots] = useState(null)
@@ -199,8 +201,9 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
       skipNextSave.current = false
       return
     }
+    if (isClient) return
     persist(cards)
-  }, [cards, persist])
+  }, [cards, persist, isClient])
 
   useEffect(() => {
     if (loading || !onSummaryChangeRef.current) return
@@ -415,25 +418,29 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
       ) : null}
       <div className="tracker-card-stack">
         {visibleCards.map((card) => (
-          <TrackerCard
-            key={card.id}
-            card={card}
-            languages={postingMix?.saved ? languages : displayLanguages(languages)}
-            weekContext={weekContext}
-            scriptedItems={scriptedItems.filter((item) => (
-              card.type === 'short' ? item.format === 'Short' : item.format !== 'Short'
-            ))}
-            scriptBusy={scriptBusyId === card.id}
-            onPickScript={(item) => handlePickScript(card, item)}
-            onSaveScriptText={(text) => handleSaveScriptText(card, text)}
-            onSaveManualScript={(text) => handleSaveManualScript(card, text)}
-            onChange={patchCard}
-            onDelete={() => deleteCard(card.id)}
-            variant={user?.type === 'editor' ? 'editor' : 'full'}
-          />
+          isClient ? (
+            <ClientTrackerCard key={card.id} card={card} weekContext={weekContext} />
+          ) : (
+            <TrackerCard
+              key={card.id}
+              card={card}
+              languages={postingMix?.saved ? languages : displayLanguages(languages)}
+              weekContext={weekContext}
+              scriptedItems={scriptedItems.filter((item) => (
+                card.type === 'short' ? item.format === 'Short' : item.format !== 'Short'
+              ))}
+              scriptBusy={scriptBusyId === card.id}
+              onPickScript={(item) => handlePickScript(card, item)}
+              onSaveScriptText={(text) => handleSaveScriptText(card, text)}
+              onSaveManualScript={(text) => handleSaveManualScript(card, text)}
+              onChange={patchCard}
+              onDelete={() => deleteCard(card.id)}
+              variant={user?.type === 'editor' ? 'editor' : 'full'}
+            />
+          )
         ))}
       </div>
-      {user?.type === 'editor' ? null : (
+      {user?.type === 'editor' || isClient ? null : (
         <div className="tracker-add-cards">
           {ADDABLE_CARD_TYPES.filter((row) => canAddTrackerCardType(client, row.type)).map((row) => (
             <button

@@ -109,11 +109,7 @@ export function AuthProvider({ children }) {
     void refreshUser()
   }, [refreshUser])
 
-  const login = useCallback(async (username, password) => {
-    const data = await api.login(username, password)
-    const nextToken = data.access_token
-    const fallbackUser = data.user || userFromToken(nextToken)
-    // Persist immediately so a reload mid-hydrate still restores the session.
+  const startSession = useCallback(async (nextToken, fallbackUser) => {
     persistSession(nextToken, fallbackUser || null)
     setToken(nextToken)
     if (fallbackUser) setUser(fallbackUser)
@@ -124,20 +120,24 @@ export function AuthProvider({ children }) {
       setUser(me)
       return me
     } catch (err) {
-      // Fresh login token is valid enough to stay signed in even if me() blips.
-      if (fallbackUser) {
-        persistSession(nextToken, fallbackUser)
-        setUser(fallbackUser)
-        return fallbackUser
-      }
-      if (isAuthExpiredError(err)) {
-        logout()
-      }
-      throw new Error('Failed to load user profile')
+      if (fallbackUser) return fallbackUser
+      if (isAuthExpiredError(err)) logout()
+      throw err
     } finally {
       setLoading(false)
     }
   }, [logout])
+
+  const login = useCallback(async (username, password) => {
+    const data = await api.login(username, password)
+    const nextToken = data.access_token
+    const fallbackUser = data.user || userFromToken(nextToken)
+    try {
+      return await startSession(nextToken, fallbackUser)
+    } catch {
+      throw new Error('Failed to load user profile')
+    }
+  }, [startSession])
 
   const patchUser = useCallback((patch) => {
     setUser((prev) => {
@@ -155,13 +155,14 @@ export function AuthProvider({ children }) {
       user,
       loading,
       login,
+      startSession,
       logout,
       refreshUser,
       patchUser,
       activeClientId: user?.active_client_id ?? null,
       activeChannelId: user?.active_channel_id ?? null,
     }),
-    [token, user, loading, login, logout, refreshUser, patchUser],
+    [token, user, loading, login, startSession, logout, refreshUser, patchUser],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
