@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Link, useOutletContext, useSearchParams } from 'react-router-dom'
+import { Link, useOutletContext } from 'react-router-dom'
 import api from '../api'
 import AnalyticsPanel from '../components/AnalyticsPanel'
+import Breadcrumbs from '../components/Breadcrumbs'
 import CustomSelect from '../components/CustomSelect'
 import InstagramAnalyticsDashboard from '../components/InstagramAnalyticsDashboard'
 import SourceSwitcher from '../components/SourceSwitcher'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
+import { useClientPresentation } from '../hooks/useClientPresentation'
 
 function allYoutubeMeta(channels) {
   return {
@@ -23,25 +25,15 @@ export default function ClientOverview() {
   const { token } = useAuth()
   const { toast } = useUI()
   const { client, clientId, channels, loadingChannels } = useOutletContext()
-  const [searchParams, setSearchParams] = useSearchParams()
-  const [source, setSource] = useState('instagram')
+  const presentation = useClientPresentation(client)
+  const [source, setSource] = useState('youtube')
   const [instagramConnected, setInstagramConnected] = useState(null)
   const [instagramAccount, setInstagramAccount] = useState(null)
   const [selectedYoutubeId, setSelectedYoutubeId] = useState('all')
   const [selectedInstagramId, setSelectedInstagramId] = useState('all')
-  const [setupCue, setSetupCue] = useState(false)
 
   const [channelMeta, setChannelMeta] = useState(null)
   const [loading, setLoading] = useState(false)
-
-  useEffect(() => {
-    if (searchParams.get('setup') !== 'connected') return
-    setSetupCue(true)
-    toast('Accounts connected. Review analytics or create a post.', 'success')
-    const next = new URLSearchParams(searchParams)
-    next.delete('setup')
-    setSearchParams(next, { replace: true })
-  }, [searchParams, setSearchParams, toast])
 
   const buildMeta = useCallback(async () => {
     if (!token || !clientId) return
@@ -128,27 +120,78 @@ export default function ClientOverview() {
   }, [instagramAccount])
 
   const hasChannels = channels?.length > 0
+  const hasProfile =
+    client?.specialty ||
+    client?.description ||
+    client?.website_url
+
   return (
     <>
-      {setupCue ? (
-        <div className="card" style={{ marginBottom: 16, padding: '14px 16px' }}>
-          <strong>Connected — next steps</strong>
-          <p className="mut" style={{ margin: '6px 0 10px' }}>
-            Review Instagram insights below, or create a static post to publish.
+      <header className="content-header">
+        <div className="greeting">
+          <Breadcrumbs
+            items={[
+              { label: 'Clients', to: '/clients' },
+              { label: client?.name || 'Client' },
+            ]}
+          />
+          <h1>Analytics</h1>
+          <p>
+            {source === 'youtube'
+              ? selectedYoutubeId === 'all'
+                ? 'All channels (client-level consolidated view)'
+                : channelMeta?.title || 'YouTube analytics'
+              : selectedInstagramId === 'all'
+                ? 'Instagram performance for this client'
+                : `@${instagramAccount?.username || 'instagram'}`}
           </p>
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-primary btn-sm" onClick={() => setSource('instagram')}>
-              View Instagram analytics
-            </button>
-            <Link className="btn btn-secondary btn-sm" to={`/clients/${clientId}/social/generate`}>
-              Create a post
-            </Link>
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setSetupCue(false)}>
-              Dismiss
-            </button>
+        </div>
+        <div className="header-actions">
+          <div className="connection-status-pill card">
+            <span className={`status-dot ${hasChannels ? 'connected' : 'disconnected'}`} />
+            <span>
+              {channels?.length || 0} channel{(channels?.length || 0) === 1 ? '' : 's'}
+            </span>
           </div>
         </div>
-      ) : null}
+      </header>
+
+      {hasProfile ? (
+        <section className="client-profile-card card animate-fade-in">
+          <div className="client-profile-header">
+            <div>
+              <h2>{presentation.profileLabel}</h2>
+              {client.specialty && <span className="specialty-badge">{client.specialty}</span>}
+            </div>
+            <Link to={`/clients/${clientId}/profile/practice`} className="btn btn-secondary btn-sm">
+              <i className="fa-solid fa-pen" /> Edit
+            </Link>
+          </div>
+          {client.website_url && (
+            <p className="profile-website">
+              <i className="fa-solid fa-globe" />{' '}
+              <a href={client.website_url} target="_blank" rel="noreferrer">
+                {client.website_url.replace(/^https?:\/\//, '')}
+              </a>
+            </p>
+          )}
+          {client.description && <p className="profile-description">{client.description}</p>}
+        </section>
+      ) : (
+        <section className="client-profile-empty card animate-fade-in">
+          <div>
+            <h2>Add a {presentation.profileLabel.toLowerCase()}</h2>
+            <p>
+              Add the practice website, specialty, and description so you can plan content for this
+              client. Topic keywords live in Keywords and topics.
+            </p>
+          </div>
+          <Link to={`/clients/${clientId}/profile/practice`} className="btn btn-primary">
+            <i className="fa-solid fa-user-doctor" /> Set up profile
+          </Link>
+        </section>
+      )}
+
       <div className="source-switcher-row">
         <SourceSwitcher value={source} onChange={setSource} ariaLabel="Analytics source" />
         {source === 'youtube' && hasChannels ? (
@@ -193,10 +236,8 @@ export default function ClientOverview() {
           </div>
         ) : (
         <InstagramAnalyticsDashboard
-          embedded
           showDisconnect={false}
           fetchAnalytics={(range) => api.instagramAnalytics(token, clientId, range)}
-          fetchInsights={(range) => api.instagramAnalyticsInsights(token, clientId, range)}
           onLoaded={(data) => {
             setInstagramConnected(Boolean(data?.instagram_connected || data?.token_expired))
             if (data?.token_expired) {

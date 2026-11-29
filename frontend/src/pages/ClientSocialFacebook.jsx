@@ -22,7 +22,6 @@ export default function ClientSocialFacebook() {
   const [pagesLoading, setPagesLoading] = useState(false)
   const [pages, setPages] = useState([])
   const [selectingPage, setSelectingPage] = useState(false)
-  const [showAdvanced, setShowAdvanced] = useState(false)
 
   const loadConfig = useCallback(async () => {
     setLoading(true)
@@ -30,11 +29,10 @@ export default function ClientSocialFacebook() {
       const data = await api.getFacebookConfig(token, clientId)
       setConfig(data)
       setForm({
-        app_id: data.uses_platform_app ? '' : data.app_id || '',
+        app_id: data.app_id || '',
         app_secret: '',
       })
-      if (!data.uses_platform_app && data.app_id) setShowAdvanced(true)
-
+      
       // If connected but no page selected, try to load pages
       if (data?.connection?.connected && !data?.connection?.selected_page_id) {
         loadPages()
@@ -152,7 +150,7 @@ export default function ClientSocialFacebook() {
             ]}
           />
           <h1>Facebook</h1>
-          <p>Connect the Facebook Page Plug uses to publish and read engagement.</p>
+          <p>Configure this client&apos;s Facebook app and connect their Facebook Page.</p>
         </div>
         <div className="connection-status-pill">
           <span className={`status-dot ${connected && selectedPageId ? 'connected' : 'disconnected'}`} />
@@ -169,6 +167,54 @@ export default function ClientSocialFacebook() {
         </div>
       ) : (
         <div className="social-settings-grid">
+          <form className="card profile-form social-card" onSubmit={handleSave}>
+            <section className="profile-section">
+              <h2>Facebook App Configuration</h2>
+              <p className="profile-section-desc">
+                Each client uses their own Facebook app credentials (or you can reuse the Instagram ones).
+              </p>
+
+              <div className="input-grid">
+                <label className="input-group">
+                  <span>Facebook App ID</span>
+                  <input
+                    value={form.app_id}
+                    onChange={(event) => setForm((prev) => ({ ...prev, app_id: event.target.value }))}
+                    placeholder="1234567890"
+                  />
+                </label>
+                <label className="input-group">
+                  <span>Facebook App Secret</span>
+                  <input
+                    type="password"
+                    value={form.app_secret}
+                    onChange={(event) =>
+                      setForm((prev) => ({ ...prev, app_secret: event.target.value }))
+                    }
+                    placeholder={config?.app_id ? 'Saved. Enter only to replace.' : 'App secret'}
+                  />
+                </label>
+              </div>
+
+              <div className="callback-box">
+                <div>
+                  <span>OAuth Callback URL</span>
+                  <strong>{config?.redirect_uri}</strong>
+                </div>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={copyCallback}>
+                  <i className="fa-solid fa-copy" /> Copy
+                </button>
+              </div>
+
+              <div className="form-actions">
+                <button type="submit" className="btn btn-primary" disabled={saving}>
+                  <i className={`fa-solid ${saving ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`} />
+                  {saving ? 'Saving…' : 'Save Configuration'}
+                </button>
+              </div>
+            </section>
+          </form>
+
           <section className="card profile-form social-card">
             <div className="profile-section">
               <h2>Facebook Page</h2>
@@ -227,96 +273,34 @@ export default function ClientSocialFacebook() {
                 </div>
               ) : (
                 <p className="profile-section-desc">
-                  Connect a Facebook account that manages the Page you want to publish from.
+                  Save the Facebook app credentials first, then connect the client&apos;s Facebook account to select a Page.
                 </p>
               )}
-
-              <div className="form-actions" style={{ marginTop: '1rem' }}>
+              
+              <div className="form-actions" style={{marginTop: '1rem'}}>
                 {!connected ? (
                   <button
                     type="button"
                     className="btn btn-primary"
                     onClick={handleConnect}
-                    disabled={connecting || !(config?.app_id && config?.has_app_secret)}
+                    disabled={connecting || !config?.app_id}
                   >
                     <i className={`${connecting ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-facebook'}`} />
                     Connect Facebook
                   </button>
                 ) : (
-                  <button type="button" className="btn btn-danger" onClick={handleDisconnect}>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    onClick={handleDisconnect}
+                  >
                     <i className="fa-solid fa-plug-circle-xmark" />
                     Disconnect Facebook
                   </button>
                 )}
               </div>
-              {config?.uses_platform_app && config?.app_id ? (
-                <p className="profile-section-desc" style={{ marginTop: 12 }}>
-                  Using the platform Meta app (App ID {config.app_id}).
-                </p>
-              ) : null}
-              {!config?.app_id || !config?.has_app_secret ? (
-                <p className="profile-section-desc" style={{ marginTop: 12 }}>
-                  Platform Meta app credentials are missing. Set META_APP_ID and META_APP_SECRET, or add a
-                  client app under Advanced.
-                </p>
-              ) : null}
             </div>
           </section>
-
-          <form className="card profile-form social-card" onSubmit={handleSave}>
-            <section className="profile-section">
-              <h2>Advanced app override</h2>
-              <p className="profile-section-desc">
-                Optional. Leave blank to use the platform Meta app.
-              </p>
-              {!showAdvanced ? (
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAdvanced(true)}>
-                  Show advanced
-                </button>
-              ) : (
-                <>
-                  <div className="input-grid">
-                    <label className="input-group">
-                      <span>Facebook App ID</span>
-                      <input
-                        value={form.app_id}
-                        onChange={(event) => setForm((prev) => ({ ...prev, app_id: event.target.value }))}
-                        placeholder="1234567890"
-                      />
-                    </label>
-                    <label className="input-group">
-                      <span>Facebook App Secret</span>
-                      <input
-                        type="password"
-                        value={form.app_secret}
-                        onChange={(event) =>
-                          setForm((prev) => ({ ...prev, app_secret: event.target.value }))
-                        }
-                        placeholder={config?.has_app_secret ? 'Saved. Enter only to replace.' : 'App secret'}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="callback-box">
-                    <div>
-                      <span>OAuth Callback URL</span>
-                      <strong>{config?.redirect_uri}</strong>
-                    </div>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={copyCallback}>
-                      <i className="fa-solid fa-copy" /> Copy
-                    </button>
-                  </div>
-
-                  <div className="form-actions">
-                    <button type="submit" className="btn btn-primary" disabled={saving || !form.app_id.trim()}>
-                      <i className={`fa-solid ${saving ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`} />
-                      {saving ? 'Saving…' : 'Save override'}
-                    </button>
-                  </div>
-                </>
-              )}
-            </section>
-          </form>
         </div>
       )}
     </>
