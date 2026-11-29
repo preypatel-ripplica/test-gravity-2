@@ -201,11 +201,13 @@ def _append_content_video_post_urls(
         if ig_post_id:
             from backend.tg.database import get_instagram_connection
 
+            from backend.tg.services.instagram_graph import ig_graph_base
+
             conn = get_instagram_connection(client_id) or {}
             permalink = str(ig_permalink or "").strip()
             if not _is_http_url(permalink):
                 permalink = _fetch_graph_permalink(
-                    f"https://graph.instagram.com/{ig_post_id}",
+                    f"{ig_graph_base(conn)}/{ig_post_id}",
                     {"fields": "permalink", "access_token": conn.get("access_token") or ""},
                 )
             if not _is_http_url(permalink):
@@ -552,7 +554,13 @@ class _FacebookChunkReader:
         self._fh.close()
 
 
-def _wait_instagram_reel_ready(creation_id: str, access_token: str, on_status=None) -> None:
+def _wait_instagram_reel_ready(
+    creation_id: str,
+    access_token: str,
+    on_status=None,
+    *,
+    api_base: str = "https://graph.instagram.com",
+) -> None:
     """Poll the reel container until Instagram finishes processing it."""
     import time
 
@@ -562,7 +570,7 @@ def _wait_instagram_reel_ready(creation_id: str, access_token: str, on_status=No
     last_body = ""
     while time.time() < deadline:
         status_resp = requests.get(
-            f"https://graph.instagram.com/{creation_id}",
+            f"{api_base}/{creation_id}",
             params={"fields": "status_code,status", "access_token": access_token},
             timeout=30,
         )
@@ -603,9 +611,12 @@ def _publish_instagram_reel(
 ) -> str:
     import requests as http
 
+    from backend.tg.services.instagram_graph import ig_graph_base
+
     conn = get_connection(client_id) or {}
     ig_user_id = conn.get("instagram_user_id")
     access_token = conn.get("access_token")
+    api_base = ig_graph_base(conn)
     if not ig_user_id or not access_token:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -622,7 +633,7 @@ def _publish_instagram_reel(
     if _is_http_url(public_cover):
         payload["cover_url"] = public_cover
     media_resp = http.post(
-        f"https://graph.instagram.com/{ig_user_id}/media",
+        f"{api_base}/{ig_user_id}/media",
         data=payload,
         timeout=60,
     )
@@ -633,7 +644,7 @@ def _publish_instagram_reel(
             on_cover_error(f"Instagram reel posted without the custom cover: {body}")
         payload.pop("cover_url", None)
         media_resp = http.post(
-            f"https://graph.instagram.com/{ig_user_id}/media",
+            f"{api_base}/{ig_user_id}/media",
             data=payload,
             timeout=60,
         )
@@ -651,9 +662,11 @@ def _publish_instagram_reel(
             detail="Instagram reel upload failed: no creation id.",
         )
     print(f"[instagram] container id={creation_id}", flush=True)
-    _wait_instagram_reel_ready(creation_id, access_token, on_status=on_status)
+    _wait_instagram_reel_ready(
+        creation_id, access_token, on_status=on_status, api_base=api_base
+    )
     publish_resp = http.post(
-        f"https://graph.instagram.com/{ig_user_id}/media_publish",
+        f"{api_base}/{ig_user_id}/media_publish",
         data={"creation_id": creation_id, "access_token": access_token},
         timeout=60,
     )
@@ -671,7 +684,7 @@ def _publish_instagram_reel(
             detail="Instagram reel publish failed: no post id.",
         )
     live_resp = http.get(
-        f"https://graph.instagram.com/{post_id}",
+        f"{api_base}/{post_id}",
         params={"fields": "id,permalink", "access_token": access_token},
         timeout=30,
     )

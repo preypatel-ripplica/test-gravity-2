@@ -598,12 +598,15 @@ def _render_and_store_instagram_artifacts(
 async def _fetch_instagram_month(connection: dict, month: str) -> dict[str, Any]:
     from backend.tg.plug.instagram_analytics import fetch_plug_analytics
 
+    from backend.tg.services.instagram_graph import ig_graph_base
+
     since_dt, until_dt = _month_window(month)
     return await fetch_plug_analytics(
         ig_id=connection["instagram_user_id"],
         token=connection["access_token"],
         since_dt=since_dt,
         until_dt=until_dt,
+        api_base=ig_graph_base(connection),
     )
 
 

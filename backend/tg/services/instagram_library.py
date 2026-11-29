@@ -14,7 +14,8 @@ from backend.tg.database import (
     replace_channel_videos,
 )
 
-GRAPH = "https://graph.instagram.com"
+from backend.tg.services.instagram_graph import ig_graph_base
+
 MAX_REELS = 200
 
 
@@ -25,10 +26,16 @@ def _caption_title(caption: str | None) -> str:
     return text[:140]
 
 
-async def _insights_views(client: httpx.AsyncClient, media_id: str, token: str) -> int:
+async def _insights_views(
+    client: httpx.AsyncClient,
+    media_id: str,
+    token: str,
+    *,
+    api_base: str,
+) -> int:
     try:
         response = await client.get(
-            f"{GRAPH}/{media_id}/insights",
+            f"{api_base}/{media_id}/insights",
             params={"metric": "views", "access_token": token},
         )
         if response.status_code != 200:
@@ -58,6 +65,7 @@ async def fetch_instagram_reels(client_id: str) -> tuple[str, list[dict]]:
     )
     ig_user_id = connection["instagram_user_id"]
     token = connection["access_token"]
+    api_base = ig_graph_base(connection)
     rows: list[dict] = []
     after = None
     async with httpx.AsyncClient(timeout=30.0) as client:
@@ -72,7 +80,7 @@ async def fetch_instagram_reels(client_id: str) -> tuple[str, list[dict]]:
             }
             if after:
                 params["after"] = after
-            response = await client.get(f"{GRAPH}/{ig_user_id}/media", params=params)
+            response = await client.get(f"{api_base}/{ig_user_id}/media", params=params)
             if response.status_code != 200:
                 text = response.text[:400]
                 if "OAuthException" in text or '"code":190' in text or '"code": 190' in text:
@@ -101,7 +109,10 @@ async def fetch_instagram_reels(client_id: str) -> tuple[str, list[dict]]:
                 break
 
         views = await asyncio.gather(
-            *[_insights_views(client, row.get("id") or "", token) for row in rows]
+            *[
+                _insights_views(client, row.get("id") or "", token, api_base=api_base)
+                for row in rows
+            ]
         )
 
     library: list[dict] = []
