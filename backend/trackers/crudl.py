@@ -597,10 +597,19 @@ def _advance_tracker_stage(card: dict | None) -> None:
             _at_least_stage(card, "audio_generated")
         if _has_video_file(card):
             _at_least_stage(card, "video_edited")
+        # Client review_state gates advancement only when set; otherwise keep
+        # the pre-client-workspace staff path (doctor share notes/files).
         review_state = str(card.get("review_state") or "")
         if review_state in {"shared", "approved"}:
             _at_least_stage(card, "shared_with_doctor")
+        elif _has_doctor_share(card):
+            _at_least_stage(card, "shared_with_doctor")
         if review_state == "approved":
+            if _has_metadata_title(card):
+                _at_least_stage(card, "yt_metadata_generated")
+            if _has_live_destination(card):
+                _at_least_stage(card, "posted")
+        elif not review_state:
             if _has_metadata_title(card):
                 _at_least_stage(card, "yt_metadata_generated")
             if _has_live_destination(card):
