@@ -20,10 +20,16 @@ router = APIRouter()
 
 _VERIFY_HOURS = 24
 _CODE_MINUTES = 10
+# Self-serve clients get video + statics. Website/WhatsApp stay staff-provisioned.
 SIGNUP_DOMAINS = (
     Domain.VIDEOS,
     Domain.SOCIALMEDIA,
-    Domain.WEBSITE,
+)
+
+SIGNUP_DELIVERABLE_SLOTS = (
+    {"type": "video", "format": "long"},
+    {"type": "video", "format": "short"},
+    {"type": "static_post"},
 )
 
 
@@ -79,16 +85,61 @@ def deletion_requests():
     return get_db()["data_deletion_requests"]
 
 
+def _signup_deliverables() -> tuple[list[dict], str]:
+    from backend.trackers.tracker_settings import (
+        DELIVERABLES_PERIOD_MONTH,
+        expand_weekly_slots_to_monthly,
+    )
+
+    return expand_weekly_slots_to_monthly(list(SIGNUP_DELIVERABLE_SLOTS)), DELIVERABLES_PERIOD_MONTH
+
+
+def _ensure_signup_workspace(project: dict, user_id: str) -> dict:
+    """Domains + deliverables so Videos/Statics show for self-serve owners."""
+    project_id = project["id"]
+    for domain in SIGNUP_DOMAINS:
+        access_col().update_one(
+            {"user_id": user_id, "project_id": project_id, "domain": domain.value},
+            {
+                "$setOnInsert": Access(
+                    user_id=user_id,
+                    project_id=project_id,
+                    domain=domain,
+                ).model_dump(mode="json")
+            },
+            upsert=True,
+        )
+    raw = project.get("tracker_deliverables")
+    needs_slots = not isinstance(raw, list) or len(raw) == 0
+    if needs_slots:
+        slots, period = _signup_deliverables()
+        projects_col().update_one(
+            {"id": project_id},
+            {
+                "$set": {
+                    "tracker_deliverables": slots,
+                    "tracker_deliverables_period": period,
+                    "updated_at": utc_now(),
+                }
+            },
+        )
+        project = dict(project)
+        project["tracker_deliverables"] = slots
+        project["tracker_deliverables_period"] = period
+    return project
+
+
 def create_owned_project(user: dict) -> dict:
     existing = projects_col().find_one(
         {"owner_user_id": user["id"], "deleted_at": None},
         {"_id": 0},
     )
     if existing:
-        return existing
+        return _ensure_signup_workspace(existing, user["id"])
     from backend.trackers.tracker_settings import current_week_tuple
 
     year, month, week = current_week_tuple()
+    slots, period = _signup_deliverables()
     doc = Project(
         name=str(user.get("name") or "My practice").strip() or "My practice",
         owner_user_id=user["id"],
@@ -96,21 +147,11 @@ def create_owned_project(user: dict) -> dict:
         tracker_start_year=year,
         tracker_start_month=month,
         tracker_start_week=week,
+        tracker_deliverables=slots,
+        tracker_deliverables_period=period,
     ).model_dump(mode="json")
     projects_col().insert_one(doc)
-    for domain in SIGNUP_DOMAINS:
-        access_col().update_one(
-            {"user_id": user["id"], "project_id": doc["id"], "domain": domain.value},
-            {
-                "$setOnInsert": Access(
-                    user_id=user["id"],
-                    project_id=doc["id"],
-                    domain=domain,
-                ).model_dump(mode="json")
-            },
-            upsert=True,
-        )
-    return doc
+    return _ensure_signup_workspace(doc, user["id"])
 
 
 def _issue_verification(user_id: str) -> str:

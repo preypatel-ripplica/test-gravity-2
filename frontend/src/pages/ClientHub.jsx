@@ -8,12 +8,17 @@ export default function ClientHub() {
   const { clientId } = useParams()
   const { user } = useAuth()
   const client = (user?.clients || []).find((c) => c.id === clientId)
+  const isClientUser = user?.type === 'client'
+  // Staff still gate Videos/Statics on deliverables. Self-serve clients only need domain access
+  // (signup used to create empty deliverables, which hid both workspaces).
   const showVideos =
-    hasDomainAccess(client, DOMAINS.VIDEOS) && hasVideoDeliverable(client?.tracker_deliverables)
+    hasDomainAccess(client, DOMAINS.VIDEOS) &&
+    (isClientUser || hasVideoDeliverable(client?.tracker_deliverables))
   const showStatics =
     hasDomainAccess(client, DOMAINS.SOCIALMEDIA) &&
-    hasStaticDeliverable(client?.tracker_deliverables)
-  const showWebsite = hasDomainAccess(client, DOMAINS.WEBSITE)
+    (isClientUser || hasStaticDeliverable(client?.tracker_deliverables))
+  const showWebsite = !isClientUser && hasDomainAccess(client, DOMAINS.WEBSITE)
+  const showGbp = !isClientUser
   const showTracker = hasTrackerAccess(client)
 
   return (
@@ -97,6 +102,7 @@ export default function ClientHub() {
         </Link>
         ) : null}
 
+        {showGbp ? (
         <Link to={`/clients/${clientId}/gbp`} className="workspace-card card">
           <div className="workspace-card-icon gbp">
             <i className="fa-solid fa-store" />
@@ -107,8 +113,9 @@ export default function ClientHub() {
           </div>
           <span className="btn btn-primary btn-sm">Open Google Business</span>
         </Link>
+        ) : null}
 
-        {user?.type === 'client' ? null : (
+        {isClientUser ? null : (
           <Link to="/bot" className="workspace-card card">
             <div className="workspace-card-icon whatsapp">
               <i className="fa-brands fa-whatsapp" />

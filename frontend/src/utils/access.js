@@ -19,10 +19,15 @@ export const CARD_TYPE_DOMAIN = {
 
 export function clientDomains(client) {
   if (!client) return []
+  // Prefer explicit grants from auth.me. Owner fallback is for older staff projects
+  // that still rely on the full catalog when domains were not echoed.
+  if (Array.isArray(client.domains) && client.domains.length > 0) {
+    return client.domains
+  }
   if (client.is_owner) {
     return [DOMAINS.VIDEOS, DOMAINS.SOCIALMEDIA, DOMAINS.WEBSITE, DOMAINS.WHATSAPPBOT]
   }
-  return Array.isArray(client.domains) ? client.domains : []
+  return []
 }
 
 export function hasDomainAccess(client, domain) {

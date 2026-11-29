@@ -53,12 +53,15 @@ export default function ClientHomeLayout() {
   }
 
   const base = `/clients/${clientId}`
+  const isClientUser = user?.type === 'client'
   const showVideos =
-    hasDomainAccess(client, DOMAINS.VIDEOS) && hasVideoDeliverable(client?.tracker_deliverables)
+    hasDomainAccess(client, DOMAINS.VIDEOS) &&
+    (isClientUser || hasVideoDeliverable(client?.tracker_deliverables))
   const showStatics =
     hasDomainAccess(client, DOMAINS.SOCIALMEDIA) &&
-    hasStaticDeliverable(client?.tracker_deliverables)
-  const showWebsite = hasDomainAccess(client, DOMAINS.WEBSITE)
+    (isClientUser || hasStaticDeliverable(client?.tracker_deliverables))
+  const showWebsite = !isClientUser && hasDomainAccess(client, DOMAINS.WEBSITE)
+  const showGbp = !isClientUser
   const showTracker = hasTrackerAccess(client)
 
   return (
@@ -111,10 +114,12 @@ export default function ClientHomeLayout() {
                 Website
               </NavItem>
             ) : null}
-            <NavItem to={`${base}/gbp`} icon={<i className="fa-solid fa-store" />}>
-              Google Business
-            </NavItem>
-            {user?.type === 'client' ? null : (
+            {showGbp ? (
+              <NavItem to={`${base}/gbp`} icon={<i className="fa-solid fa-store" />}>
+                Google Business
+              </NavItem>
+            ) : null}
+            {isClientUser ? null : (
               <NavItem to="/bot" icon={<i className="fa-brands fa-whatsapp" />}>
                 WhatsApp
               </NavItem>
