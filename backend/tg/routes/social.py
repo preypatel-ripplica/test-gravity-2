@@ -706,12 +706,21 @@ def instagram_config_save(
     return _instagram_config_response(body.client_id)
 
 
+def _plug_meta_app_id() -> str:
+    """Plug Tech Provider app. Prefer PLUG_META_*; keep legacy META_APP_* as fallback."""
+    return (os.getenv("PLUG_META_APP_ID") or os.getenv("META_APP_ID") or "").strip()
+
+
+def _plug_meta_app_secret() -> str:
+    return (os.getenv("PLUG_META_APP_SECRET") or os.getenv("META_APP_SECRET") or "").strip()
+
+
 def _platform_app(config: dict | None) -> dict:
     """A client's saved Meta app wins. Otherwise use the Plug app."""
     config = config or {}
     return {
-        "app_id": (config.get("app_id") or os.getenv("META_APP_ID") or "").strip(),
-        "app_secret": (config.get("app_secret") or os.getenv("META_APP_SECRET") or "").strip(),
+        "app_id": (config.get("app_id") or _plug_meta_app_id()).strip(),
+        "app_secret": (config.get("app_secret") or _plug_meta_app_secret()).strip(),
     }
 
 
@@ -764,7 +773,7 @@ def instagram_connect_url(
     if not config.get("app_id") or not config.get("app_secret"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Instagram app credentials are not configured. Set META_APP_ID and META_APP_SECRET, or save this client's App ID and Secret.",
+            detail="Instagram app credentials are not configured. Set PLUG_META_APP_ID and PLUG_META_APP_SECRET, or save this client's App ID and Secret.",
         )
 
     state = str(uuid.uuid4())
@@ -953,7 +962,7 @@ def facebook_connect_url(
     if not config.get("app_id") or not config.get("app_secret"):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Facebook app credentials are not configured. Set META_APP_ID and META_APP_SECRET, or save this client's App ID and Secret.",
+            detail="Facebook app credentials are not configured. Set PLUG_META_APP_ID and PLUG_META_APP_SECRET, or save this client's App ID and Secret.",
         )
 
     state = str(uuid.uuid4())
@@ -1165,9 +1174,12 @@ def _parse_meta_signed_request(signed_request: str, app_secret: str) -> dict:
 
 
 def _meta_app_secret() -> str:
-    secret = (os.getenv("META_APP_SECRET") or "").strip()
+    secret = _plug_meta_app_secret()
     if not secret:
-        raise HTTPException(status_code=500, detail="META_APP_SECRET is not configured")
+        raise HTTPException(
+            status_code=500,
+            detail="PLUG_META_APP_SECRET is not configured",
+        )
     return secret
 
 

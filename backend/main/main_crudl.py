@@ -212,6 +212,12 @@ def auth_me(auth: dict = Depends(current_user)):
     if str(user.get("type") or "") == UserType.EDITOR.value:
         return out
 
+    # Self-serve clients: fill empty deliverables / domain grants so Videos + Statics show.
+    if str(user.get("type") or "") == UserType.CLIENT.value:
+        from backend.main.signup import create_owned_project
+
+        create_owned_project(user)
+
     from backend.tg.professions import client_profession_fields
     from backend.trackers.tracker_settings import stored_monthly_slots
 
@@ -370,20 +376,31 @@ def project_create(body: ProjectCreateBody, auth: dict = Depends(current_user)):
     return out
 
 
+def _domains_for_project_view(auth: dict, is_owner: bool, domains: set[str] | list[str]) -> list[str]:
+    """Internal owners keep the full catalog; client owners only see granted domains."""
+    granted = sorted(domains)
+    if not is_owner:
+        return granted
+    user = find_user(auth["user_id"])
+    if str(user.get("type") or "") == UserType.CLIENT.value:
+        return granted
+    return ALL_DOMAIN_VALUES
+
+
 @router.post("/project.get")
 def project_get(body: ProjectIdBody, auth: dict = Depends(current_user)):
     project = require_project_access(auth["user_id"], body.project_id)
-    domains = [
+    domains = {
         row["domain"]
         for row in access_col().find(
             {"user_id": auth["user_id"], "project_id": body.project_id},
             {"_id": 0, "domain": 1},
         )
-    ]
+    }
     is_owner = project.get("owner_user_id") == auth["user_id"]
     out = public_project(
         project,
-        ALL_DOMAIN_VALUES if is_owner else sorted(domains),
+        _domains_for_project_view(auth, is_owner, domains),
     )
     out["is_owner"] = is_owner
     return out
@@ -421,7 +438,7 @@ def project_list(auth: dict = Depends(current_user)):
         is_owner = project.get("owner_user_id") == uid
         out = public_project(
             project,
-            ALL_DOMAIN_VALUES if is_owner else sorted(domains),
+            _domains_for_project_view(auth, is_owner, domains),
         )
         out["is_owner"] = is_owner
         result.append(out)
@@ -567,7 +584,7 @@ def project_members_list(body: ProjectIdBody, auth: dict = Depends(current_user)
     for row in access_col().find({"project_id": body.project_id}, {"_id": 0}):
         by_user.setdefault(row["user_id"], set()).add(row["domain"])
     if owner_id:
-        by_user.setdefault(owner_id, set(ALL_DOMAIN_VALUES))
+        by_user.setdefault(owner_id, set())
 
     members = []
     for user_id, domains in by_user.items():
@@ -576,13 +593,18 @@ def project_members_list(body: ProjectIdBody, auth: dict = Depends(current_user)
             {"_id": 0, "email": 1, "name": 1, "type": 1},
         )
         is_owner = user_id == owner_id
+        owner_is_client = bool(user) and str(user.get("type") or "") == UserType.CLIENT.value
+        if is_owner and not owner_is_client:
+            member_domains = ALL_DOMAIN_VALUES
+        else:
+            member_domains = sorted(domains)
         members.append(
             {
                 "user_id": user_id,
                 "email": user.get("email") if user else None,
                 "name": user.get("name") if user else None,
                 "type": user.get("type") if user else None,
-                "domains": ALL_DOMAIN_VALUES if is_owner else sorted(domains),
+                "domains": member_domains,
                 "is_owner": is_owner,
             }
         )

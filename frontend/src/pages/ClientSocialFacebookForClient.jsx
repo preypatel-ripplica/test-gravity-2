@@ -256,7 +256,7 @@ export default function ClientSocialFacebook() {
               ) : null}
               {!config?.app_id || !config?.has_app_secret ? (
                 <p className="profile-section-desc" style={{ marginTop: 12 }}>
-                  Platform Meta app credentials are missing. Set META_APP_ID and META_APP_SECRET, or add a
+                  Platform Meta app credentials are missing. Set PLUG_META_APP_ID and PLUG_META_APP_SECRET, or add a
                   client app under Advanced.
                 </p>
               ) : null}
