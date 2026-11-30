@@ -126,6 +126,18 @@
 .pv .pulse{width:14px;height:14px;background:var(--o);display:inline-block;animation:pvpulse 1.2s infinite}
 @keyframes pvpulse{50%{opacity:.25}}
 .pv video{width:100%;background:#000;max-height:60vh;display:block}
+.pv .review-sample-banner{margin-bottom:12px;padding:12px 14px;border:1px solid #fdba74;background:#fff7ed;color:#9a3412;font-size:13px;line-height:1.45;border-radius:8px}
+.pv .reel-strip{display:flex;gap:12px;overflow-x:auto;padding:4px 2px 14px;margin-bottom:4px}
+.pv .reel-card{flex:0 0 auto;width:112px;border:1px solid var(--ln);background:var(--bg);padding:8px 8px 10px;cursor:pointer;text-align:left;font:inherit;color:inherit}
+.pv .reel-card.on{border-color:var(--o);box-shadow:inset 0 0 0 2px var(--o)}
+.pv .reel-card-label{display:block;font:700 11px Helvetica,Arial,sans-serif;letter-spacing:.04em;text-transform:uppercase;color:var(--mut);margin-bottom:6px}
+.pv .reel-card.on .reel-card-label{color:var(--o)}
+.pv .reel-card-frame{display:block;aspect-ratio:9/16;background:#0b0908;overflow:hidden;border-radius:10px}
+.pv .reel-card-frame video{width:100%;height:100%;object-fit:cover;max-height:none;pointer-events:none}
+.pv .reel-card-cap{display:block;margin-top:6px;font-size:11px;line-height:1.3;color:var(--mut)}
+.pv .reel-player{max-width:280px}
+.pv .reel-player-frame{aspect-ratio:9/16;background:#0b0908;border-radius:18px;overflow:hidden;border:1px solid var(--ln)}
+.pv .reel-player-frame video{width:100%;height:100%;object-fit:cover;max-height:none}
 .pv .plat{display:flex;justify-content:space-between;align-items:center;border:1px solid var(--ln);padding:10px;margin-bottom:-1px;background:var(--bg)}
 .pv .cov{display:flex;gap:8px;flex-wrap:wrap}
 .pv .cov button{width:96px;height:96px;border:1px solid var(--ln);background:var(--p) center/cover;cursor:pointer;display:flex;align-items:end;padding:4px;font:700 12px "Arial Narrow",Arial}

@@ -632,6 +632,40 @@ class SocialPostPublishRequest(BaseModel):
     week: Optional[int] = None
 
 
+class ContentReelPublishRequest(BaseModel):
+    """Publish a Content-wizard reel (sample cut or public video_url) to IG/FB now."""
+
+    client_id: str
+    caption: str = ""
+    title: str = ""
+    targets: List[str] = ["instagram"]
+    use_sample: bool = True
+    video_url: Optional[str] = None
+
+
+class ContentReelScheduleRequest(BaseModel):
+    """Queue a Content-wizard reel for cron publish at scheduled_at (ISO / datetime-local)."""
+
+    client_id: str
+    caption: str = ""
+    title: str = ""
+    targets: List[str] = ["instagram"]
+    scheduled_at: str
+    use_sample: bool = True
+    video_url: Optional[str] = None
+
+
+class ContentReelPublishResponse(BaseModel):
+    status: str = "published"
+    post_id: Optional[str] = None
+    instagram_post_id: Optional[str] = None
+    instagram_permalink: Optional[str] = None
+    facebook_post_id: Optional[str] = None
+    facebook_permalink: Optional[str] = None
+    video_url: Optional[str] = None
+    detail: Optional[str] = None
+
+
 class SocialPostActionRequest(BaseModel):
     client_id: str
     post_id: str
@@ -666,6 +700,8 @@ class SocialPostDraft(BaseModel):
     publish_targets: List[str] = ["instagram"]
     queue_order: Optional[float] = None
     scheduled_at: Optional[str] = None
+    video_url: Optional[str] = None
+    media_type: Optional[str] = None
     # Extra metadata for Festive Posts sections so the UI does not parse topic_id.
     # cron-festival = auto column, manual-festival = manual section. 9 AM uses topic_id.
     generation_origin: Optional[str] = None

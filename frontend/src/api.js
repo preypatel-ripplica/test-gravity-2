@@ -933,6 +933,31 @@ export const api = {
         week: week.week || undefined,
       },
     }),
+  publishContentReel: (token, clientId, { caption, title, targets = ['instagram'], video_url, use_sample = true } = {}) =>
+    apiFetch('/client.content.reel.publish', {
+      token,
+      body: {
+        client_id: clientId,
+        caption: caption || '',
+        title: title || '',
+        targets,
+        use_sample,
+        ...(video_url ? { video_url } : {}),
+      },
+    }),
+  scheduleContentReel: (token, clientId, { caption, title, targets = ['instagram'], scheduled_at, video_url, use_sample = true } = {}) =>
+    apiFetch('/client.content.reel.schedule', {
+      token,
+      body: {
+        client_id: clientId,
+        caption: caption || '',
+        title: title || '',
+        targets,
+        scheduled_at,
+        use_sample,
+        ...(video_url ? { video_url } : {}),
+      },
+    }),
   selectSocialPost: (token, clientId, postId) =>
     apiFetch('/social.post.select', {
       token,
