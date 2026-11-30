@@ -3,6 +3,7 @@ import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import api from '../api'
 import { loadStaticLibrary, saveStaticLibrary } from '../utils/staticDraftStore'
+import { defaultIstSchedTomorrow, inputToScheduledAt, IST_SCHEDULE_HINT } from '../utils/istSchedule'
 import './ClientStaticContent.css'
 
 const STEPS = [
@@ -186,9 +187,7 @@ function goStep(step, redraw) {
 }
 
 function defaultSchedTime() {
-  const d = new Date(Date.now() + 864e5)
-  d.setHours(9, 0, 0, 0)
-  return new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
+  return defaultIstSchedTomorrow(9, 0)
 }
 
 function Nav({ back, next, label, ok = true }) {
@@ -541,7 +540,13 @@ export default function ClientStaticContent() {
     bag.designerNote = ''
     redraw({ skipPersist: true })
     try {
-      await api.addSocialPostToQueue(token, clientId, bag.socialPostId, targets, bag.schedTime)
+      await api.addSocialPostToQueue(
+        token,
+        clientId,
+        bag.socialPostId,
+        targets,
+        inputToScheduledAt(bag.schedTime),
+      )
       bag.done = 'sched'
       bag.step = 3
       bag.max = 3
@@ -932,13 +937,14 @@ export default function ClientStaticContent() {
                   )}
                 </div>
               ))}
-              <label>Schedule time</label>
+              <label>Schedule time (IST)</label>
               <input
                 type="datetime-local"
                 value={bag.schedTime || defaultSchedTime()}
                 disabled={!!bag.busy}
                 onChange={(e) => { bag.schedTime = e.target.value; redraw() }}
               />
+              <p className="mut" style={{ marginTop: 6 }}>{IST_SCHEDULE_HINT}</p>
               {bag.designerNote ? <p style={{ color: '#991b1b', marginTop: 10, fontSize: 13 }}>{bag.designerNote}</p> : null}
               <div className="row" style={{ marginTop: 14 }}>
                 <button

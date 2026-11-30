@@ -105,6 +105,32 @@ function toSeries(tsRows) {
   }))
 }
 
+function dayEndsBetween(sinceDate, untilDate) {
+  const start = new Date(`${sinceDate}T00:00:00Z`)
+  const end = new Date(`${untilDate}T00:00:00Z`)
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return []
+  const lo = start <= end ? start : end
+  const hi = start <= end ? end : start
+  const out = []
+  const cur = new Date(lo)
+  while (cur <= hi) {
+    const endTime = new Date(cur)
+    endTime.setUTCDate(endTime.getUTCDate() + 1)
+    out.push(endTime.toISOString())
+    cur.setUTCDate(cur.getUTCDate() + 1)
+  }
+  return out
+}
+
+function synthesizeSeries(total, dayEnds) {
+  const n = Number(total) || 0
+  if (!dayEnds.length || n <= 0) return []
+  return dayEnds.map((end_time, i) => ({
+    end_time,
+    value: i === dayEnds.length - 1 ? n : 0,
+  }))
+}
+
 function deltaHalf(values) {
   if (!values?.length || values.length < 4) return null
   const mid = Math.floor(values.length / 2)
@@ -391,10 +417,33 @@ export default function InstagramAnalyticsDashboard({
 
   const baseSeries = useMemo(() => {
     const ts = timeSeries || {}
-    const reachRows = toSeries(ts.reach)
+    const dayEnds = dayEndsBetween(sinceDate, untilDate)
+    const fallbackTotals = {
+      reach: Number(metrics?.reach) || 0,
+      views: Number(metrics?.views) || 0,
+      likes: Number(metrics?.likes) || 0,
+      comments: Number(metrics?.comments) || 0,
+      saves: Number(metrics?.saves) || 0,
+      shares: Number(metrics?.shares) || 0,
+      profile_views: Number(metrics?.profile_views) || 0,
+      followers: Math.max(0, Number(metrics?.follows_and_unfollows) || 0),
+    }
+
+    let reachRows = toSeries(ts.reach)
+    if (!reachRows.length && fallbackTotals.reach > 0) {
+      reachRows = synthesizeSeries(fallbackTotals.reach, dayEnds)
+    }
+
     const labelsRows = reachRows.length
       ? reachRows
-      : (toSeries(ts.views).length ? toSeries(ts.views) : toSeries(ts.follower_count))
+      : (toSeries(ts.views).length
+        ? toSeries(ts.views)
+        : (toSeries(ts.follower_count).length
+          ? toSeries(ts.follower_count)
+          : synthesizeSeries(
+            Math.max(...Object.values(fallbackTotals), 0),
+            dayEnds,
+          )))
     const labels = labelsRows.map((v) => {
       if (!v.end_time) return ''
       const d = new Date(v.end_time)
@@ -403,18 +452,22 @@ export default function InstagramAnalyticsDashboard({
 
     const out = {}
     CHART_METRICS.forEach((m) => {
-      out[m.id] = toSeries(ts[m.key]).map((r) => r.value)
+      let rows = toSeries(ts[m.key])
+      if (!rows.length && fallbackTotals[m.id] > 0) {
+        rows = synthesizeSeries(fallbackTotals[m.id], dayEnds.length ? dayEnds : labelsRows.map((r) => r.end_time))
+      }
+      out[m.id] = rows.map((r) => r.value)
     })
 
     // Meta often skips day-level views. Build a transparent estimate from reach trend.
-    if ((!out.views || !out.views.length) && reachRows.length && Number(metrics?.views) > 0 && Number(metrics?.reach) > 0) {
+    if ((!out.views || !out.views.some((v) => v > 0)) && reachRows.length && Number(metrics?.views) > 0 && Number(metrics?.reach) > 0) {
       const ratio = Number(metrics.views) / Number(metrics.reach)
       out.views = reachRows.map((r) => Math.max(0, Math.round(r.value * ratio)))
     }
 
     // Meta can omit some day-level series even when totals exist. Build estimate lines.
     const estimateFromTotal = (key, total) => {
-      if ((out[key] || []).length || !reachRows.length || !(Number(total) > 0) || !(Number(metrics?.reach) > 0)) return
+      if ((out[key] || []).some((v) => v > 0) || !reachRows.length || !(Number(total) > 0) || !(Number(metrics?.reach) > 0)) return
       const ratio = Number(total) / Number(metrics.reach)
       out[key] = reachRows.map((r) => Math.max(0, Math.round(r.value * ratio)))
     }
@@ -424,33 +477,25 @@ export default function InstagramAnalyticsDashboard({
     estimateFromTotal('shares', metrics?.shares)
     estimateFromTotal('profile_views', metrics?.profile_views)
 
-    return { labels, series: out }
-  }, [timeSeries, metrics])
+    return { labels, series: out, fallbackTotals }
+  }, [timeSeries, metrics, sinceDate, untilDate])
 
   const metricMeta = useMemo(() => {
     const out = {}
     CHART_METRICS.forEach((m) => {
       const values = baseSeries.series[m.id] || []
       const seriesTotal = values.reduce((a, b) => a + b, 0)
-      const fallbackTotals = {
-        reach: Number(metrics?.reach) || 0,
-        views: Number(metrics?.views) || 0,
-        likes: Number(metrics?.likes) || 0,
-        comments: Number(metrics?.comments) || 0,
-        saves: Number(metrics?.saves) || 0,
-        shares: Number(metrics?.shares) || 0,
-        profile_views: Number(metrics?.profile_views) || 0,
-        followers: Math.max(0, Number(metrics?.follows_and_unfollows) || 0),
-      }
+      const fallback = baseSeries.fallbackTotals?.[m.id] || 0
+      const total = seriesTotal > 0 ? seriesTotal : fallback
       out[m.id] = {
         values,
-        total: seriesTotal > 0 ? seriesTotal : fallbackTotals[m.id],
+        total,
         delta: deltaHalf(values),
-        available: values.length > 0,
+        available: values.length > 0 || total > 0,
       }
     })
     return out
-  }, [baseSeries, metrics])
+  }, [baseSeries])
 
   const chartData = useMemo(() => {
     const datasets = CHART_METRICS.filter((m) => activeSeries[m.id] && metricMeta[m.id]?.available).map((m) => ({
@@ -659,7 +704,7 @@ export default function InstagramAnalyticsDashboard({
               <div style={{ marginBottom: 14 }}>
                 <h3 style={{ margin: '0 0 4px', fontSize: 16, fontWeight: 700, color: '#0f172a' }}>Performance over time</h3>
                 <p style={{ margin: 0, fontSize: 13, color: '#64748b' }}>
-                  Video-focused trend view. Views are estimated from reach when Meta omits day-level view rows.
+                  Date-range account totals. When Meta omits day-level rows, totals are plotted on the last day of the range (views may be estimated from reach).
                 </p>
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 16 }}>
@@ -789,13 +834,13 @@ export default function InstagramAnalyticsDashboard({
           <div style={{ ...CARD, width: '100%' }}>
             <h3 style={{ margin: '0 0 4px', fontSize: 16, fontWeight: 700, color: '#0f172a' }}>Reel-wise performance</h3>
             <p style={{ margin: '0 0 20px', fontSize: 13, color: '#64748b' }}>
-              Reels posted in this date range. Numbers are lifetime totals for each reel (not day-sliced views).
+              Recent reels ranked by lifetime views (any publish date). Meta does not expose per-reel views for a custom date window — use Performance for range totals.
             </p>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: 12, marginBottom: 24 }}>
               {[
-                { label: 'Reels posted', value: fmtNum(reelSummary?.count) },
-                { label: 'Total views', value: fmtNum(reelSummary?.total_views) },
+                { label: 'Reels shown', value: fmtNum(reelSummary?.count) },
+                { label: 'Lifetime views', value: fmtNum(reelSummary?.total_views) },
                 { label: 'Median watch time', value: fmtWatch(reelSummary?.median_avg_watch_seconds) },
                 { label: 'Median skip rate', value: fmtPct(reelSummary?.median_skip_rate) },
               ].map((item) => (
@@ -809,7 +854,7 @@ export default function InstagramAnalyticsDashboard({
             {reelBarData && <div style={{ height: 260, marginBottom: 24 }}><Bar data={reelBarData} options={barOptions} /></div>}
 
             {sortedReels.length === 0 ? (
-              <p style={{ color: '#94a3b8', textAlign: 'center', padding: 24 }}>No reels posted in this range.</p>
+              <p style={{ color: '#94a3b8', textAlign: 'center', padding: 24 }}>No reels found on this account yet.</p>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 {sortedReels.map((reel) => {

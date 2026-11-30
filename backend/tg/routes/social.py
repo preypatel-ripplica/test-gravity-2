@@ -34,6 +34,8 @@ from backend.tg.database import (
     fetch_all_clients,
     fetch_latest_draft_post,
     fetch_social_schedule,
+    claim_scheduled_post_for_publish,
+    release_scheduled_post_claim,
     save_social_schedule,
     get_instagram_app_config,
     get_instagram_connection,
@@ -107,6 +109,42 @@ def _queue_should_publish(schedule: dict, today: datetime) -> bool:
         return True
     if freq in ("once_a_week", "twice_a_week") and day_name in (schedule.get("selected_days") or []):
         return True
+    return False
+
+
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def _normalize_scheduled_at_ist(value: str | None) -> str:
+    """
+    Store schedule times as naive IST wall clock: YYYY-MM-DDTHH:MM:SS.
+
+    Naive inputs are treated as IST. Offset/Z inputs are converted to IST first.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid scheduled_at") from exc
+    if dt.tzinfo is not None:
+        dt = dt.astimezone(IST_TZ).replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%dT%H:%M:%S")
+
+
+async def _publish_claimed_post(request: Request, cid: str, post: dict) -> bool:
+    """Publish a claimed post; re-queue on failure so the next minute can retry."""
+    post_id = post.get("id")
+    try:
+        success = await _publish_post_internal(request, cid, post)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[timed-publish] error post={post_id} client={cid}: {exc}", flush=True)
+        success = False
+    if success:
+        return True
+    if post_id:
+        release_scheduled_post_claim(post_id)
     return False
 
 
@@ -2056,7 +2094,7 @@ async def social_post_queue_add(
     post["publish_targets"] = body.targets
     post["queue_order"] = max_order + 1
     if body.scheduled_at:
-        post["scheduled_at"] = body.scheduled_at
+        post["scheduled_at"] = _normalize_scheduled_at_ist(body.scheduled_at)
     post = save_social_post(body.post_id, post)
     return schemas.SocialPostDraftResponse(post=_coerce_social_draft(post))
 
@@ -2070,7 +2108,7 @@ async def social_post_schedule_time(
     post = fetch_social_post(body.post_id)
     if not post or post.get("client_id") != body.client_id:
         raise HTTPException(status_code=404, detail="Post not found")
-    when = (body.scheduled_at or "").strip()
+    when = _normalize_scheduled_at_ist(body.scheduled_at)
     if not when:
         raise HTTPException(status_code=400, detail="scheduled_at is required")
     post["scheduled_at"] = when
@@ -2585,9 +2623,9 @@ async def client_content_reel_schedule(
     body: schemas.ContentReelScheduleRequest,
     current_user: dict = Depends(get_current_user),
 ):
-    """Queue a Content-wizard reel for real Meta publish at scheduled_at."""
+    """Queue a Content-wizard reel for real Meta publish at scheduled_at (IST)."""
     _require_client(current_user["username"], body.client_id)
-    when = (body.scheduled_at or "").strip()
+    when = _normalize_scheduled_at_ist(body.scheduled_at)
     if not when:
         raise HTTPException(status_code=400, detail="scheduled_at is required")
     targets = [str(t).lower() for t in (body.targets or ["instagram"]) if t] or ["instagram"]
@@ -2816,51 +2854,84 @@ async def _publish_post_internal(request: Request, cid: str, target_post: dict) 
         return False
 
 
+def _split_due_scheduled_posts(
+    queued: list[dict], now_ist: datetime, ist_tz: timezone
+) -> tuple[list[dict], list[dict]]:
+    """Posts with scheduled_at <= now vs undated / not-yet-due queue items."""
+    due: list[dict] = []
+    undated: list[dict] = []
+    for post in queued:
+        when = post.get("scheduled_at")
+        if not when:
+            undated.append(post)
+            continue
+        try:
+            due_at = datetime.fromisoformat(str(when).replace("Z", "+00:00"))
+            if due_at.tzinfo is None:
+                due_at = due_at.replace(tzinfo=ist_tz)
+            if due_at <= now_ist:
+                due.append(post)
+            # Future-dated stays in queue for a later cron tick.
+        except Exception:
+            undated.append(post)
+    return due, undated
+
+
 @router.post("/cron/social.publish-scheduled")
 async def cron_social_publish_scheduled(request: Request, force: bool = False):
     """
-    If force=true is passed, the cron script deliberately skips the "did we already post today?" check and runs anyway. However, after it successfully finishes publishing, it will still update the last_posted_date to the current timestampThis means the system stays perfectly consistent, but you, the developer, retain full manual override control!.
+    Publish due social posts.
+
+    Exact-time queue items (scheduled_at set and due) always publish, even when
+    Frequency is off or another post already went out today.
+
+    Undated queue / auto-fallback still respects Frequency + last_posted_date +
+    posts_per_day. Pass force=true to skip the once-per-day guard for that path.
     """
     secret = request.headers.get("X-Cron-Secret")
     if not secret or secret != "gravity-cron-secret":
         raise HTTPException(status_code=401, detail="Unauthorized cron trigger")
 
-    ist_tz = timezone(timedelta(hours=5, minutes=30))
-    today = datetime.now(ist_tz)
+    today = datetime.now(IST_TZ)
     published_count = 0
 
     clients = fetch_all_clients()
     for client in clients:
         cid = client.get("id")
-        if not cid: continue
-        
-        schedule = fetch_social_schedule(cid)
-        if not schedule:
+        if not cid:
             continue
-            
+
+        schedule = fetch_social_schedule(cid) or {}
+
         in_holidays = _india_festivals(today.year)
         festival_name = in_holidays.get(today.date())
         print(
             f"[festive-publish] today={today.date()} festival={festival_name or 'none'} client={cid}",
             flush=True,
         )
-        
+
         # FESTIVE OVERRIDE LOGIC
-        if festival_name and (schedule.get("festive_auto_publish") or schedule.get("festive_facebook_auto_publish")):
+        if festival_name and (
+            schedule.get("festive_auto_publish") or schedule.get("festive_facebook_auto_publish")
+        ):
             # 9 AM publishes by date topic_id only (festival_YYYY-MM-DD).
             # Manual drafts use festival_manual_* so they never match.
             topic_id = f"festival_{today.strftime('%Y-%m-%d')}"
             festive_posts = fetch_social_posts_for_source(cid, topic_id=topic_id)
-            target_post = next((p for p in festive_posts if p.get("publish_status") == "draft"), None)
-            
+            target_post = next(
+                (p for p in festive_posts if p.get("publish_status") == "draft"), None
+            )
+
             if target_post:
                 print(
                     f"[festive-publish] publishing cron draft {target_post.get('id')} for client={cid}",
                     flush=True,
                 )
                 targets = []
-                if schedule.get("festive_auto_publish"): targets.append("instagram")
-                if schedule.get("festive_facebook_auto_publish"): targets.append("facebook")
+                if schedule.get("festive_auto_publish"):
+                    targets.append("instagram")
+                if schedule.get("festive_facebook_auto_publish"):
+                    targets.append("facebook")
                 target_post["publish_targets"] = targets
 
                 success = await _publish_post_internal(request, cid, target_post)
@@ -2873,50 +2944,66 @@ async def cron_social_publish_scheduled(request: Request, force: bool = False):
                     f"[festive-publish] no cron draft to auto-publish for client={cid}",
                     flush=True,
                 )
-                    
+
+        queued = fetch_scheduled_posts(cid)
+        due, _undated = _split_due_scheduled_posts(queued, today, IST_TZ)
+
+        # Exact-time schedules (statics + reels) fire when due — claim first.
+        for target_post in due:
+            post_id = target_post.get("id")
+            if not post_id:
+                continue
+            claimed = claim_scheduled_post_for_publish(post_id)
+            if not claimed:
+                continue
+            print(
+                f"[timed-publish] due post={post_id} "
+                f"at={claimed.get('scheduled_at')} client={cid}",
+                flush=True,
+            )
+            success = await _publish_claimed_post(request, cid, claimed)
+            if success:
+                published_count += 1
+                schedule["last_posted_date"] = today.isoformat()
+                save_social_schedule(cid, schedule)
+
+        # Undated queue / draft fallback still follows Frequency + daily cap.
         if not _queue_should_publish(schedule, today):
             continue
-            
+
         last_posted = schedule.get("last_posted_date")
         if not force and last_posted and last_posted.startswith(today.strftime("%Y-%m-%d")):
             continue
-            
+
         posts_per_day = int(schedule.get("posts_per_day", 1))
-        
+
         for _ in range(posts_per_day):
             target_post = None
             queued = fetch_scheduled_posts(cid)
-            due = []
-            undated = []
-            for post in queued:
-                when = post.get("scheduled_at")
-                if when:
-                    try:
-                        due_at = datetime.fromisoformat(str(when).replace("Z", "+00:00"))
-                        if due_at.tzinfo is None:
-                            due_at = due_at.replace(tzinfo=ist_tz)
-                        if due_at <= today:
-                            due.append(post)
-                    except Exception:
-                        undated.append(post)
-                else:
-                    undated.append(post)
-            if due:
-                target_post = due[0]
-            elif undated:
-                target_post = undated[0]
+            _, undated = _split_due_scheduled_posts(queued, today, IST_TZ)
+            if undated:
+                candidate = undated[0]
+                claimed = claim_scheduled_post_for_publish(candidate.get("id") or "")
+                if not claimed:
+                    break
+                target_post = claimed
             elif schedule.get("auto_fallback") or schedule.get("facebook_auto_publish"):
                 target_post = fetch_latest_draft_post(cid)
                 if target_post:
                     targets = []
-                    if schedule.get("auto_fallback"): targets.append("instagram")
-                    if schedule.get("facebook_auto_publish"): targets.append("facebook")
+                    if schedule.get("auto_fallback"):
+                        targets.append("instagram")
+                    if schedule.get("facebook_auto_publish"):
+                        targets.append("facebook")
                     target_post["publish_targets"] = targets
-                
+
             if not target_post:
                 break
-                
-            success = await _publish_post_internal(request, cid, target_post)
+
+            if target_post.get("publish_status") == "publishing" or target_post.get("status") == "publishing":
+                success = await _publish_claimed_post(request, cid, target_post)
+            else:
+                success = await _publish_post_internal(request, cid, target_post)
             if success:
                 published_count += 1
                 schedule["last_posted_date"] = today.isoformat()
