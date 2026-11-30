@@ -2241,8 +2241,18 @@ def pop_facebook_oauth_state(state: str) -> dict | None:
 
 # ── social posts / schedule ──────────────────────────────────────────────────
 
-_PUBLISH_TO_STATUS = {"draft": "draft", "scheduled": "queued", "published": "published"}
-_STATUS_TO_PUBLISH = {"draft": "draft", "queued": "scheduled", "published": "published"}
+_PUBLISH_TO_STATUS = {
+    "draft": "draft",
+    "scheduled": "queued",
+    "publishing": "publishing",
+    "published": "published",
+}
+_STATUS_TO_PUBLISH = {
+    "draft": "draft",
+    "queued": "scheduled",
+    "publishing": "publishing",
+    "published": "published",
+}
 
 
 def _social_post_from_doc(doc: dict) -> dict:
@@ -2331,6 +2341,46 @@ def fetch_scheduled_posts(client_id: str) -> list[dict]:
     ]
     rows.sort(key=lambda r: (r.get("queue_order") if r.get("queue_order") is not None else 0))
     return rows
+
+
+def claim_scheduled_post_for_publish(post_id: str) -> dict | None:
+    """
+    Atomically claim a queued post so overlapping cron ticks cannot double-publish.
+    Returns the claimed post, or None if another worker already claimed it.
+    """
+    if not post_id:
+        return None
+    from pymongo import ReturnDocument
+
+    now = _iso()
+    doc = social_posts_col().find_one_and_update(
+        {"id": post_id, "status": "queued"},
+        {
+            "$set": {
+                "status": "publishing",
+                "publish_status": "publishing",
+                "updated_at": now,
+            }
+        },
+        return_document=ReturnDocument.AFTER,
+    )
+    return _social_post_from_doc(doc) if doc else None
+
+
+def release_scheduled_post_claim(post_id: str) -> None:
+    """Return a failed publish attempt to the scheduled queue."""
+    if not post_id:
+        return
+    social_posts_col().update_one(
+        {"id": post_id, "status": "publishing"},
+        {
+            "$set": {
+                "status": "queued",
+                "publish_status": "scheduled",
+                "updated_at": _iso(),
+            }
+        },
+    )
 
 
 def fetch_latest_draft_post(client_id: str) -> dict | None:

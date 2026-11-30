@@ -4,6 +4,15 @@ import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
 import api from '../api'
 import { loadDraftLibrary, saveDraftLibrary } from '../utils/videoDraftStore'
+import {
+  dayKeyFromScheduledAt,
+  inputToScheduledAt,
+  IST_SCHEDULE_HINT,
+  istTodayKey,
+  parseIstWallClock,
+  scheduledAtToInput,
+  toIstInputValue,
+} from '../utils/istSchedule'
 import './ClientVideoCalendar.css'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -24,9 +33,11 @@ function dayKey(d) {
 }
 
 function parseWhen(raw) {
-  if (!raw) return null
-  const d = new Date(raw)
-  return Number.isNaN(d.getTime()) ? null : d
+  return parseIstWallClock(raw) || (() => {
+    if (!raw) return null
+    const d = new Date(raw)
+    return Number.isNaN(d.getTime()) ? null : d
+  })()
 }
 
 function fmtNum(n) {
@@ -34,11 +45,6 @@ function fmtNum(n) {
   if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`
   if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`
   return String(Math.round(v))
-}
-
-function toLocalInputValue(d) {
-  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-  return local.toISOString().slice(0, 16)
 }
 
 function buildMonthCells(cursor) {
@@ -143,7 +149,8 @@ export default function ClientVideoCalendar() {
             kind: 'scheduled',
             title: (post.brief?.caption || post.topic_text || 'Scheduled reel').replace(/\s+/g, ' ').trim().slice(0, 80),
             when,
-            day: dayKey(when),
+            day: dayKeyFromScheduledAt(post.scheduled_at) || dayKey(when),
+            scheduledAt: post.scheduled_at || '',
             source: 'queue',
           }
         })
@@ -171,24 +178,31 @@ export default function ClientVideoCalendar() {
   }, [items])
 
   const cells = useMemo(() => buildMonthCells(cursor), [cursor])
-  const todayKey = dayKey(new Date())
+  const todayKey = istTodayKey()
   const monthLabel = cursor.toLocaleString(undefined, { month: 'long', year: 'numeric' })
 
   async function saveScheduleTime() {
-    if (!editing?.pieceId || !library?.pieces?.length || !editTime) return
+    if (!editTime) return
     setSaving(true)
     try {
-      const nextPieces = library.pieces.map((p) => {
-        if (p.id !== editing.pieceId) return p
-        return {
-          ...p,
-          pub: { ...(p.pub || {}), time: editTime, done: 'sched' },
-          updatedAt: Date.now(),
-        }
-      })
-      const nextLib = { ...library, pieces: nextPieces, savedAt: Date.now() }
-      await saveDraftLibrary(clientId, nextLib)
-      setLibrary(nextLib)
+      const when = inputToScheduledAt(editTime)
+      if (editing?.postId) {
+        await api.updateSocialPostScheduleTime(token, clientId, editing.postId, when)
+      } else if (editing?.pieceId && library?.pieces?.length) {
+        const nextPieces = library.pieces.map((p) => {
+          if (p.id !== editing.pieceId) return p
+          return {
+            ...p,
+            pub: { ...(p.pub || {}), time: editTime, done: 'sched' },
+            updatedAt: Date.now(),
+          }
+        })
+        const nextLib = { ...library, pieces: nextPieces, savedAt: Date.now() }
+        await saveDraftLibrary(clientId, nextLib)
+        setLibrary(nextLib)
+      } else {
+        return
+      }
       setEditing(null)
       await load()
     } catch (err) {
@@ -201,11 +215,13 @@ export default function ClientVideoCalendar() {
   function openEdit(item) {
     if (item.kind !== 'scheduled') return
     setEditing(item)
-    setEditTime(toLocalInputValue(item.when))
+    setEditTime(
+      scheduledAtToInput(item.scheduledAt)
+      || (item.when ? toIstInputValue(item.when) : ''),
+    )
   }
 
   async function removeSchedule() {
-    if (!editing?.pieceId || !library?.pieces?.length) return
     const ok = await confirm({
       title: 'Remove schedule?',
       message: 'This video stays as a draft and won’t publish at the scheduled time.',
@@ -214,17 +230,23 @@ export default function ClientVideoCalendar() {
     if (!ok) return
     setSaving(true)
     try {
-      const nextPieces = library.pieces.map((p) => {
-        if (p.id !== editing.pieceId) return p
-        return {
-          ...p,
-          pub: { ...(p.pub || {}), done: false, time: p.pub?.time || '' },
-          updatedAt: Date.now(),
-        }
-      })
-      const nextLib = { ...library, pieces: nextPieces, savedAt: Date.now() }
-      await saveDraftLibrary(clientId, nextLib)
-      setLibrary(nextLib)
+      if (editing?.postId) {
+        await api.removeSocialPostFromQueue(token, clientId, editing.postId)
+      } else if (editing?.pieceId && library?.pieces?.length) {
+        const nextPieces = library.pieces.map((p) => {
+          if (p.id !== editing.pieceId) return p
+          return {
+            ...p,
+            pub: { ...(p.pub || {}), done: false, time: p.pub?.time || '' },
+            updatedAt: Date.now(),
+          }
+        })
+        const nextLib = { ...library, pieces: nextPieces, savedAt: Date.now() }
+        await saveDraftLibrary(clientId, nextLib)
+        setLibrary(nextLib)
+      } else {
+        return
+      }
       setEditing(null)
       await load()
     } catch (err) {
@@ -328,13 +350,14 @@ export default function ClientVideoCalendar() {
           <div className="vc-modal-card">
             <h3>Change schedule</h3>
             <p className="mut">{editing.title}</p>
-            <label htmlFor="vc-sched-time">New time</label>
+            <label htmlFor="vc-sched-time">New time (IST)</label>
             <input
               id="vc-sched-time"
               type="datetime-local"
               value={editTime}
               onChange={(e) => setEditTime(e.target.value)}
             />
+            <p className="mut" style={{ marginTop: 6 }}>{IST_SCHEDULE_HINT}</p>
             <div className="row" style={{ marginTop: 14, gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn" onClick={() => setEditing(null)} disabled={saving}>Cancel</button>
               <button type="button" className="btn" onClick={removeSchedule} disabled={saving}>

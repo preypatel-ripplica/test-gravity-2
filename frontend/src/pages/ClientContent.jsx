@@ -4,6 +4,13 @@ import { useAuth } from '../context/AuthContext'
 import api from '../api'
 import InstagramAnalyticsDashboard from '../components/InstagramAnalyticsDashboard'
 import { loadDraftLibrary, saveDraftLibrary } from '../utils/videoDraftStore'
+import {
+  defaultIstSchedTomorrow,
+  inputToScheduledAt,
+  istPresetInput,
+  IST_SCHEDULE_HINT,
+  toIstInputValue,
+} from '../utils/istSchedule'
 import './ClientContent.css'
 
 const DATA = {
@@ -1663,9 +1670,7 @@ function Publish({ redraw, token, clientId }) {
     p.cap = `${(bag.suggestion?.points || T.slice(1)).join('\n')}\n\n#${(bag.cluster || 'health').replace(/\W/g, '')}`
   }
   if (!p.time) {
-    const d = new Date(Date.now() + 864e5)
-    d.setHours(8, 0, 0, 0)
-    p.time = new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
+    p.time = defaultIstSchedTomorrow(8, 0)
   }
 
   useEffect(() => {
@@ -1750,12 +1755,12 @@ function Publish({ redraw, token, clientId }) {
     p.error = ''
     redraw({ skipPersist: true })
     try {
-      // datetime-local is wall clock without TZ; send as local ISO-ish string cron already parses.
+      // datetime-local is IST wall clock; cron compares in Asia/Kolkata.
       const out = await api.scheduleContentReel(token, clientId, {
         caption: p.cap,
         title: p.title,
         targets: t,
-        scheduled_at: p.time.length === 16 ? `${p.time}:00` : p.time,
+        scheduled_at: inputToScheduledAt(p.time),
         use_sample: true,
       })
       const post = out?.post || out
@@ -1869,13 +1874,14 @@ function Publish({ redraw, token, clientId }) {
           </label>
           <span className="mut">Use tracker upload</span>
         </div>
-        <label>Time</label>
+        <label>Time (IST)</label>
         <input type="datetime-local" value={p.time} disabled={!!p.busy} onChange={(e) => { p.time = e.target.value; redraw() }} />
         <div style={{ marginTop: 8 }}>
           <button type="button" className="btn" disabled={!!p.busy} onClick={() => setWhen('now', redraw)}>Now</button>{' '}
           <button type="button" className="btn" disabled={!!p.busy} onClick={() => setWhen('eve', redraw)}>Today 7pm</button>{' '}
           <button type="button" className="btn" disabled={!!p.busy} onClick={() => setWhen('tom', redraw)}>Tomorrow 8am</button>
         </div>
+        <p className="mut" style={{ marginTop: 6 }}>{IST_SCHEDULE_HINT}</p>
         {p.error ? <p style={{ color: '#991b1b', marginTop: 10, fontSize: 13 }}>{p.error}</p> : null}
         <div className="row" style={{ marginTop: 14, gap: 8 }}>
           <button type="button" className="btn pri" style={{ flex: 1 }} disabled={!canPublish} onClick={publishNow}>
@@ -1885,17 +1891,15 @@ function Publish({ redraw, token, clientId }) {
             {p.busy === 'sched' ? 'Scheduling…' : 'Schedule'}
           </button>
         </div>
-        <p className="mut">Publishes a real Reel to your connected Meta account. Schedule runs via the server cron.</p>
+        <p className="mut">Publishes a real Reel to your connected Meta account. Timed schedules publish within about 15 minutes in IST.</p>
       </div>
     </div>
   )
 }
 
 function setWhen(v, redraw) {
-  const d = new Date()
-  if (v === 'eve') d.setHours(19, 0, 0, 0)
-  if (v === 'tom') { d.setDate(d.getDate() + 1); d.setHours(8, 0, 0, 0) }
-  bag.pub.time = new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
+  if (v === 'now') bag.pub.time = toIstInputValue(new Date())
+  else bag.pub.time = istPresetInput(v)
   redraw()
 }
 

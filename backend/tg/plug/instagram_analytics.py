@@ -173,6 +173,83 @@ def _parse_time_series(data: list) -> dict[str, list[dict]]:
     return series
 
 
+def _day_ends(since_dt: datetime, until_dt: datetime) -> list[datetime]:
+    """Meta day buckets use end_time ≈ next UTC midnight after each calendar day."""
+    start = since_dt.astimezone(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    end = until_dt.astimezone(timezone.utc).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    if end < start:
+        start, end = end, start
+    days: list[datetime] = []
+    cur = start
+    while cur <= end:
+        days.append(cur + timedelta(days=1))
+        cur += timedelta(days=1)
+    return days or [end + timedelta(days=1)]
+
+
+def _synthesize_missing_day_series(
+    metrics: dict[str, int],
+    time_series: dict[str, list[dict]] | None,
+    since_dt: datetime,
+    until_dt: datetime,
+) -> dict[str, list[dict]]:
+    """
+    Meta often returns total_value for the window but omits day-level rows
+    (common on low-activity IG Login accounts). Seed a day axis so the chart
+    can draw; put each total on the last day of the range.
+    """
+    out: dict[str, list[dict]] = dict(time_series or {})
+    day_ends = _day_ends(since_dt, until_dt)
+    metric_keys = (
+        "reach",
+        "views",
+        "likes",
+        "comments",
+        "saves",
+        "shares",
+        "profile_views",
+        "follower_count",
+    )
+    totals = {
+        "reach": _int(metrics.get("reach")),
+        "views": _int(metrics.get("views")),
+        "likes": _int(metrics.get("likes")),
+        "comments": _int(metrics.get("comments")),
+        "saves": _int(metrics.get("saves")),
+        "shares": _int(metrics.get("shares")),
+        "profile_views": _int(metrics.get("profile_views")),
+        "follower_count": _int(metrics.get("follows_and_unfollows")),
+    }
+    need_axis = any(totals[k] > 0 and not (out.get(k) or []) for k in metric_keys)
+    if not need_axis:
+        return out
+
+    def _points_for(total: int) -> list[dict]:
+        points = []
+        last = len(day_ends) - 1
+        for i, end_time in enumerate(day_ends):
+            points.append(
+                {
+                    "value": total if i == last else 0,
+                    "end_time": end_time.strftime("%Y-%m-%dT%H:%M:%S+0000"),
+                }
+            )
+        return points
+
+    for key in metric_keys:
+        if out.get(key):
+            continue
+        total = totals[key]
+        if total <= 0:
+            continue
+        out[key] = _points_for(total)
+    return out
+
+
 def _watch_seconds(raw_ms: float | None) -> float | None:
     if raw_ms is None:
         return None
@@ -326,18 +403,26 @@ async def _breakdown_call(
     return _parse_breakdown(rows[0] if rows else None)
 
 
-async def _list_reels_in_range(
+async def _list_recent_reels(
     client: httpx.AsyncClient,
     ig_id: str,
     token: str,
-    since_dt: datetime,
     until_dt: datetime,
     *,
     api_base: str = DEFAULT_GRAPH,
 ) -> list[dict]:
+    """
+    Recent reels regardless of publish date inside the analytics window.
+
+    Meta media insights are lifetime-only, so Content ranks by lifetime views
+    for the latest reels (not day-sliced views for the selected range).
+    """
     reels: list[dict] = []
     after: str | None = None
-    while len(reels) < MAX_REELS:
+    pages = 0
+    max_pages = 8
+    while len(reels) < MAX_REELS and pages < max_pages:
+        pages += 1
         params: dict[str, Any] = {
             "fields": (
                 "id,caption,media_type,media_product_type,timestamp,"
@@ -358,16 +443,10 @@ async def _list_reels_in_range(
         rows = payload.get("data") or []
         if not rows:
             break
-        stop = False
         for row in rows:
             published = _parse_iso(row.get("timestamp"))
-            if not published:
+            if published and published > until_dt:
                 continue
-            if published > until_dt:
-                continue
-            if published < since_dt:
-                stop = True
-                break
             if not _is_reel(row):
                 continue
             reels.append(row)
@@ -375,7 +454,7 @@ async def _list_reels_in_range(
                 break
         paging = ((payload.get("paging") or {}).get("cursors") or {})
         after = paging.get("after")
-        if stop or not after:
+        if not after:
             break
     return reels[:MAX_REELS]
 
@@ -489,6 +568,9 @@ async def fetch_plug_analytics(
         metrics, time_series = await _account_totals(
             client, ig_id, token, since_ts, until_ts, api_base=api_base
         )
+        time_series = _synthesize_missing_day_series(
+            metrics or {}, time_series, since_dt, until_dt
+        )
         views_follow_raw, views_content_raw, interactions_raw, media_rows = (
             await asyncio.gather(
                 _breakdown_call(
@@ -521,8 +603,8 @@ async def fetch_plug_analytics(
                     until_ts=until_ts,
                     api_base=api_base,
                 ),
-                _list_reels_in_range(
-                    client, ig_id, token, since_dt, until_dt, api_base=api_base
+                _list_recent_reels(
+                    client, ig_id, token, until_dt, api_base=api_base
                 ),
             )
         )

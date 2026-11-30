@@ -3,6 +3,15 @@ import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
 import api from '../api'
+import {
+  dayKeyFromScheduledAt,
+  inputToScheduledAt,
+  IST_SCHEDULE_HINT,
+  istTodayKey,
+  parseIstWallClock,
+  scheduledAtToInput,
+  toIstInputValue,
+} from '../utils/istSchedule'
 import './ClientVideoCalendar.css'
 
 const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
@@ -20,19 +29,17 @@ function dayKey(d) {
   return `${y}-${m}-${day}`
 }
 function parseWhen(raw) {
-  if (!raw) return null
-  const d = new Date(raw)
-  return Number.isNaN(d.getTime()) ? null : d
+  return parseIstWallClock(raw) || (() => {
+    if (!raw) return null
+    const d = new Date(raw)
+    return Number.isNaN(d.getTime()) ? null : d
+  })()
 }
 function fmtNum(n) {
   const v = Number(n) || 0
   if (v >= 1e6) return `${(v / 1e6).toFixed(1)}M`
   if (v >= 1e3) return `${(v / 1e3).toFixed(1)}K`
   return String(Math.round(v))
-}
-function toLocalInputValue(d) {
-  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-  return local.toISOString().slice(0, 16)
 }
 function buildMonthCells(cursor) {
   const first = startOfMonth(cursor)
@@ -130,13 +137,15 @@ export default function ClientStaticCalendar() {
               d.setDate(d.getDate() + idx + 1)
               return d
             })()
+          const day = dayKeyFromScheduledAt(p.scheduled_at) || dayKey(when)
           return {
             id: `sched-${p.id}`,
             postId: p.id,
             kind: 'scheduled',
             title: (p.brief?.headline || p.topic_text || p.brief?.caption || 'Scheduled post').replace(/\s+/g, ' ').trim().slice(0, 80),
             when,
-            day: dayKey(when),
+            day,
+            scheduledAt: p.scheduled_at || '',
             thumbnail: assetUrl(p.image_url),
             hasExactTime: !!p.scheduled_at,
           }
@@ -164,14 +173,19 @@ export default function ClientStaticCalendar() {
   }, [items])
 
   const cells = useMemo(() => buildMonthCells(cursor), [cursor])
-  const todayKey = dayKey(new Date())
+  const todayKey = istTodayKey()
   const monthLabel = cursor.toLocaleString(undefined, { month: 'long', year: 'numeric' })
 
   async function saveScheduleTime() {
     if (!editing?.postId || !editTime) return
     setSaving(true)
     try {
-      await api.updateSocialPostScheduleTime(token, clientId, editing.postId, editTime)
+      await api.updateSocialPostScheduleTime(
+        token,
+        clientId,
+        editing.postId,
+        inputToScheduledAt(editTime),
+      )
       setEditing(null)
       await load()
     } catch (err) {
@@ -245,7 +259,10 @@ export default function ClientStaticCalendar() {
                       onClick={() => {
                         if (it.kind !== 'scheduled') return
                         setEditing(it)
-                        setEditTime(toLocalInputValue(it.when))
+                        setEditTime(
+                          scheduledAtToInput(it.scheduledAt)
+                          || (it.when ? toIstInputValue(it.when) : ''),
+                        )
                       }}
                       onMouseEnter={(e) => {
                         if (it.kind !== 'published') return
@@ -289,8 +306,9 @@ export default function ClientStaticCalendar() {
           <div className="vc-modal-card">
             <h3>Change schedule</h3>
             <p className="mut">{editing.title}</p>
-            <label htmlFor="sc-sched-time">New time</label>
+            <label htmlFor="sc-sched-time">New time (IST)</label>
             <input id="sc-sched-time" type="datetime-local" value={editTime} onChange={(e) => setEditTime(e.target.value)} />
+            <p className="mut" style={{ marginTop: 6 }}>{IST_SCHEDULE_HINT}</p>
             <div className="row" style={{ marginTop: 14, gap: 8, flexWrap: 'wrap' }}>
               <button type="button" className="btn" onClick={() => setEditing(null)} disabled={saving}>Cancel</button>
               <button type="button" className="btn" onClick={removeSchedule} disabled={saving}>
