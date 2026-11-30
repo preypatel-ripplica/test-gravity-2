@@ -9,7 +9,7 @@ PlugAI uses names that start with `plugai` and the address `8.233.151.17`.
 
 Update, same day: routing is now the simple Botify shape. `plugai.ripplica.com` sends every path to the frontend. `plugai.api.ripplica.com` sends every path to the backend. The advanced `/auth.` path rules were removed. The browser bundle calls `https://plugai.api.ripplica.com`. The sections below that describe path splitting are the first version. The host rules in `deploy/plugai-urlmap.yaml` are the current ones.
 
-Social publish cron (exact-time statics + reels in IST): see [`deploy/cron.md`](cron.md). Production must hit `/cron/social.publish-scheduled` **every minute**, not once at 09:00.
+Social publish cron (exact-time statics + reels in IST): see [`deploy/cron.md`](cron.md). Production must hit `/cron/social.publish-scheduled` **every 15 minutes** (`*/15 * * * *` Asia/Kolkata), not once at 09:00.
 
 ---
 

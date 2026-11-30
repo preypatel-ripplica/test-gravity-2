@@ -2345,7 +2345,7 @@ def fetch_scheduled_posts(client_id: str) -> list[dict]:
 
 def claim_scheduled_post_for_publish(post_id: str) -> dict | None:
     """
-    Atomically claim a queued post so minute-cron ticks cannot double-publish.
+    Atomically claim a queued post so overlapping cron ticks cannot double-publish.
     Returns the claimed post, or None if another worker already claimed it.
     """
     if not post_id:

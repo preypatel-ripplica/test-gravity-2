@@ -5,18 +5,20 @@ Times below are **Asia/Kolkata (IST)**.
 
 ## Required: exact-time publish (statics + reels)
 
-Run **every minute** so posts with `scheduled_at` fire within about one minute of the chosen IST time:
+Run **every 15 minutes** so posts with `scheduled_at` fire within about 15 minutes of the chosen IST time:
 
 ```cron
-* * * * * curl -fsS -X POST -H "X-Cron-Secret: gravity-cron-secret" "https://plugai.ripplica.com/cron/social.publish-scheduled"
+*/15 * * * * curl -fsS -X POST -H "X-Cron-Secret: gravity-cron-secret" "https://plugai.ripplica.com/cron/social.publish-scheduled"
 ```
+
+Cloud Scheduler schedule: `*/15 * * * *`, timezone `Asia/Kolkata`.
 
 Do **not** leave this on a once-daily 09:00 schedule — timed statics and reels will sit until that hour (or be skipped).
 
 The endpoint:
 
 - Publishes all due `scheduled_at` queue items (image statics and Content reels), ignoring Frequency / once-per-day caps.
-- Claims each post atomically (`queued` → `publishing`) so overlapping minute ticks cannot double-post.
+- Claims each post atomically (`queued` → `publishing`) so overlapping ticks cannot double-post.
 - Still runs undated Frequency / festive auto paths with their existing daily guards.
 
 ## Festive draft generation

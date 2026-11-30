@@ -1891,7 +1891,7 @@ function Publish({ redraw, token, clientId }) {
             {p.busy === 'sched' ? 'Scheduling…' : 'Schedule'}
           </button>
         </div>
-        <p className="mut">Publishes a real Reel to your connected Meta account. Timed schedules publish within about 1 minute in IST.</p>
+        <p className="mut">Publishes a real Reel to your connected Meta account. Timed schedules publish within about 15 minutes in IST.</p>
       </div>
     </div>
   )

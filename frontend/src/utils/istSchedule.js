@@ -99,4 +99,4 @@ export function istTodayKey() {
   return toIstInputValue(new Date()).slice(0, 10)
 }
 
-export const IST_SCHEDULE_HINT = 'Time is IST (India). Publishes within about 1 minute of this time.'
+export const IST_SCHEDULE_HINT = 'Time is IST (India). Publishes within about 15 minutes of this time.'

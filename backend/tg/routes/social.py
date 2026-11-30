@@ -134,7 +134,7 @@ def _normalize_scheduled_at_ist(value: str | None) -> str:
 
 
 async def _publish_claimed_post(request: Request, cid: str, post: dict) -> bool:
-    """Publish a claimed post; re-queue on failure so the next minute can retry."""
+    """Publish a claimed post; re-queue on failure so the next cron tick can retry."""
     post_id = post.get("id")
     try:
         success = await _publish_post_internal(request, cid, post)
@@ -2881,6 +2881,9 @@ def _split_due_scheduled_posts(
 async def cron_social_publish_scheduled(request: Request, force: bool = False):
     """
     Publish due social posts.
+
+    Expected external schedule: every 15 minutes (IST), e.g. Cloud Scheduler
+    `*/15 * * * *` Asia/Kolkata. UI copy tells clients posts fire within ~15 min.
 
     Exact-time queue items (scheduled_at set and due) always publish, even when
     Frequency is off or another post already went out today.
