@@ -802,6 +802,7 @@ def client_piece_refine(
             doctor_location=profile.get("doctor_location") or None,
             specialty=specialty,
             client_id=body.get("client_id"),
+            language=(body.get("language") or "english").strip() or "english",
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

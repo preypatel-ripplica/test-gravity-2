@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
@@ -75,6 +75,18 @@ export default function ClientStaticCalendar() {
   const [editTime, setEditTime] = useState('')
   const [saving, setSaving] = useState(false)
   const [hover, setHover] = useState(null)
+  const hoverCloseRef = useRef(null)
+  const openHover = useCallback((item, el) => {
+    if (hoverCloseRef.current) { clearTimeout(hoverCloseRef.current); hoverCloseRef.current = null }
+    if (!item || item.kind !== 'published') return
+    const r = el.getBoundingClientRect()
+    setHover({ item, x: r.left + r.width / 2, y: r.top })
+  }, [])
+  const scheduleHoverClose = useCallback(() => {
+    if (hoverCloseRef.current) clearTimeout(hoverCloseRef.current)
+    hoverCloseRef.current = setTimeout(() => setHover(null), 220)
+  }, [])
+  useEffect(() => () => { if (hoverCloseRef.current) clearTimeout(hoverCloseRef.current) }, [])
 
   const load = useCallback(async () => {
     if (!clientId || !token) return
@@ -264,12 +276,10 @@ export default function ClientStaticCalendar() {
                           || (it.when ? toIstInputValue(it.when) : ''),
                         )
                       }}
-                      onMouseEnter={(e) => {
-                        if (it.kind !== 'published') return
-                        const r = e.currentTarget.getBoundingClientRect()
-                        setHover({ item: it, x: r.left + r.width / 2, y: r.top })
-                      }}
-                      onMouseLeave={() => setHover(null)}
+                      onMouseEnter={(e) => openHover(it, e.currentTarget)}
+                      onMouseLeave={scheduleHoverClose}
+                      onFocus={(e) => openHover(it, e.currentTarget)}
+                      onBlur={scheduleHoverClose}
                     >
                       <em>{it.kind === 'scheduled' ? 'Scheduled' : 'Published'}</em>
                       <span>{it.title}</span>
@@ -284,7 +294,14 @@ export default function ClientStaticCalendar() {
       ) : null}
 
       {hover?.item ? (
-        <div className="vc-tip" style={{ left: Math.min(hover.x, window.innerWidth - 280), top: Math.max(12, hover.y - 8) }} role="tooltip">
+        <div
+          className="vc-tip"
+          style={{ left: Math.min(hover.x, window.innerWidth - 280), top: Math.max(12, hover.y) }}
+          role="dialog"
+          aria-label="Published post preview"
+          onMouseEnter={() => { if (hoverCloseRef.current) { clearTimeout(hoverCloseRef.current); hoverCloseRef.current = null } }}
+          onMouseLeave={scheduleHoverClose}
+        >
           {hover.item.thumbnail ? <div className="vc-tip-thumb" style={{ backgroundImage: `url(${hover.item.thumbnail})` }} /> : null}
           <b>{hover.item.title}</b>
           <div className="mut">{hover.item.when.toLocaleString()}</div>

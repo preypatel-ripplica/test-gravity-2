@@ -48,30 +48,37 @@ DATA.posts.forEach((p) => {
 })
 
 const STEPS = [['Ideate', 'Sparks to commit'], ['Script', 'Your words'], ['Resources', 'Voice and images'], ['Plan', 'Shot by shot'], ['Review', 'Watch the cut'], ['Publish', 'Post it yourself']]
-/** Real sample cut served by Vite from /public/samples (works offline). */
-const SAMPLE_EDITOR_CUT = '/samples/editor-cut.mp4'
-/** Placeholder reels shown in Review while the real editor cut is in progress. */
-const SAMPLE_REELS = [
-  { id: 'r1', label: 'Reel 1', caption: 'Hook · open strong' },
-  { id: 'r2', label: 'Reel 2', caption: 'Problem · make it real' },
-  { id: 'r3', label: 'Reel 3', caption: 'Insight · the turn' },
-  { id: 'r4', label: 'Reel 4', caption: 'Proof · show it' },
-  { id: 'r5', label: 'Reel 5', caption: 'CTA · what next' },
-]
+/** Local fallback if the API sample catalog is unreachable. */
+const SAMPLE_EDITOR_CUT = '/samples/reels/quote-reel-1.mp4'
 let editorCutTimer = null
 function fmtCutTime(sec) {
   const s = Math.max(0, Math.floor(sec || 0))
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
 function sampleCutUrl(revised = false) {
-  // Cache-bust so “ask for changes” clearly reloads a fresh editor cut.
-  return `${SAMPLE_EDITOR_CUT}?v=${(bag.rev || 0) + (revised ? 1 : 0)}`
+  const base = bag.sampleUrl || SAMPLE_EDITOR_CUT
+  return `${base}${base.includes('?') ? '&' : '?'}v=${(bag.rev || 0) + (revised ? 1 : 0)}`
 }
-function sampleReelUrl(reelId, revised = false) {
-  return `${SAMPLE_EDITOR_CUT}?reel=${encodeURIComponent(reelId)}&v=${(bag.rev || 0) + (revised ? 1 : 0)}`
-}
-function deliverEditorCut(redraw, { revised = false } = {}) {
+async function deliverEditorCut(redraw, { revised = false, token = null, clientId = null } = {}) {
   if (editorCutTimer) { clearTimeout(editorCutTimer); editorCutTimer = null }
+  // Prefer a random ~60s quote reel from the server catalog (DB + packaged files).
+  if (token && clientId) {
+    try {
+      const sample = await api.randomContentSampleReel(token, clientId)
+      if (sample?.url) {
+        bag.sampleUrl = sample.url
+        bag.sampleTitle = sample.title || 'Sample quote reel'
+        bag.sampleId = sample.id || ''
+      }
+    } catch {
+      /* keep previous / local fallback */
+    }
+  }
+  if (!bag.sampleUrl) {
+    const n = 1 + Math.floor(Math.random() * 5)
+    bag.sampleUrl = `/samples/reels/quote-reel-${n}.mp4`
+    bag.sampleTitle = 'Sample quote reel'
+  }
   bag.url = sampleCutUrl(revised)
   bag.cutSec = 0
   bag.st = 'returned'
@@ -80,11 +87,11 @@ function deliverEditorCut(redraw, { revised = false } = {}) {
   if (revised) {
     bag.chat = [...(bag.chat || []).slice(-30), { r: 'a', t: `Editor sent cut v${(bag.rev || 0) + 1}. Review again, then accept or ask for more changes.` }]
   } else {
-    bag.chat = [...(bag.chat || []).slice(-30), { r: 'a', t: 'Editor uploaded the cut. Watch it, add notes if needed, then accept or ask for changes.' }]
+    bag.chat = [...(bag.chat || []).slice(-30), { r: 'a', t: 'Editor uploaded a sample cut. Watch it, add notes if needed, then accept or ask for changes.' }]
   }
   redraw()
 }
-function queueEditorCut(redraw, { revised = false, delayMs = 900 } = {}) {
+function queueEditorCut(redraw, { revised = false, delayMs = 900, token = null, clientId = null } = {}) {
   if (editorCutTimer) clearTimeout(editorCutTimer)
   bag.url = null
   bag.st = 'requested'
@@ -93,7 +100,7 @@ function queueEditorCut(redraw, { revised = false, delayMs = 900 } = {}) {
   editorCutTimer = setTimeout(() => {
     editorCutTimer = null
     if (bag.st !== 'requested') return
-    deliverEditorCut(redraw, { revised })
+    deliverEditorCut(redraw, { revised, token, clientId })
   }, delayMs)
 }
 const IDEATE_PHASES = [
@@ -821,6 +828,7 @@ export default function ClientContent({ view = 'new' }) {
           format: bag.length,
           cluster: bag.cluster,
           line: bag.suggestion?.line || '',
+          language: bag.sparks.language || 'english',
         })
         syncScript(sectionsFrom(out.script))
         bag.chat.push({ r: 'a', t: `Updated ${bag.focus}.` })
@@ -1267,8 +1275,8 @@ export default function ClientContent({ view = 'new' }) {
       )}
       {bag.step === 1 && <Script redraw={redraw} say={say} />}
       {bag.step === 2 && <Resources rec={rec} redraw={redraw} move={move} />}
-      {bag.step === 3 && <Plan redraw={redraw} move={move} />}
-      {bag.step === 4 && <Review redraw={redraw} />}
+      {bag.step === 3 && <Plan redraw={redraw} move={move} token={token} clientId={clientId} />}
+      {bag.step === 4 && <Review redraw={redraw} token={token} clientId={clientId} />}
       {bag.step === 5 && <Publish redraw={redraw} token={token} clientId={clientId} />}
     </div>
   )
@@ -1443,7 +1451,7 @@ function Resources({ rec, redraw, move }) {
   )
 }
 
-function Plan({ redraw, move }) {
+function Plan({ redraw, move, token, clientId }) {
   const canRequest = !!bag.script.filter((x) => x.trim()).length && (bag.planMode === 'editor' || bag.shots.length > 0)
   const pickSelf = () => {
     const sc = bag.script.filter((x) => x.trim())
@@ -1512,7 +1520,7 @@ function Plan({ redraw, move }) {
             bag.notes = []
             bag.step = 4
             bag.max = Math.max(bag.max || 0, 4)
-            queueEditorCut(redraw, { revised: false })
+            queueEditorCut(redraw, { revised: false, token, clientId })
           }}
         >
           Request video
@@ -1522,33 +1530,28 @@ function Plan({ redraw, move }) {
   )
 }
 
-function Review({ redraw }) {
+function Review({ redraw, token, clientId }) {
   const [, tick] = useState(0)
-  const [activeReel, setActiveReel] = useState(SAMPLE_REELS[0].id)
   const sec = Number(bag.cutSec) || 0
-  const activeMeta = SAMPLE_REELS.find((r) => r.id === activeReel) || SAMPLE_REELS[0]
-  const activeSrc = bag.url
-    ? sampleReelUrl(activeMeta.id, false)
-    : null
 
   useEffect(() => {
-    // Replace broken remote / mock URLs from older drafts with the local sample file.
-    if (bag.url && (/mock:\/\//.test(String(bag.url)) || /gtv-videos-bucket|googleapis/.test(String(bag.url)))) {
-      bag.url = sampleCutUrl(false)
-      bag.cutSec = 0
-      redraw({ skipPersist: true })
+    // Replace broken remote / mock URLs from older drafts with a packaged sample.
+    if (bag.url && (/mock:\/\//.test(String(bag.url)) || /gtv-videos-bucket|googleapis/.test(String(bag.url)) || /editor-cut\.mp4/.test(String(bag.url)))) {
+      bag.url = null
+      bag.sampleUrl = ''
+      queueEditorCut(redraw, { revised: false, delayMs: 200, token, clientId })
       return
     }
     if (bag.url || editorCutTimer) return
-    queueEditorCut(redraw, { revised: !!bag.rev, delayMs: 700 })
-  }, [redraw])
+    queueEditorCut(redraw, { revised: !!bag.rev, delayMs: 700, token, clientId })
+  }, [redraw, token, clientId])
 
   if (!bag.url) {
     return (
       <div className="wait">
         <span className="pulse" />
         <h2>{bag.rev ? 'Changes are with the editor' : 'Editor is cutting the video'}</h2>
-        <p className="mut">Hang on — sample reel drafts will show here for review in a moment.</p>
+        <p className="mut">Hang on — a sample quote reel will show here for review in a moment.</p>
         <p>Sent: {bag.script.filter((x) => x.trim()).length} script lines · {bag.voice ? 'voice' : 'no voice'} · {bag.imgs.length} images · {bag.planMode === 'editor' ? 'editor will plan shots' : `${bag.shots.length} shots`}{bag.rev ? ` · revision ${bag.rev}` : ''}</p>
       </div>
     )
@@ -1559,7 +1562,7 @@ function Review({ redraw }) {
     const text = el?.value?.trim()
     if (!text) return
     const t = Math.floor(Number(bag.cutSec) || 0)
-    bag.notes.push({ t: fmtCutTime(t), x: text, reel: activeMeta.label })
+    bag.notes.push({ t: fmtCutTime(t), x: text })
     el.value = ''
     redraw()
   }
@@ -1568,73 +1571,44 @@ function Review({ redraw }) {
     <div className="cols" style={{ gridTemplateColumns: '1fr 320px' }}>
       <div>
         <div className="review-sample-banner" role="status">
-          <b>Sample reels only.</b>
-          {' '}These are placeholder cuts so you can review the format. Our team is still working on your real video — the final edit will replace these when ready.
+          <b>Sample quote reel.</b>
+          {' '}One random ~60s cut from our sample library. Our team is still working on your real video — the final edit will replace this when ready.
         </div>
-        <div className="mut" style={{ marginBottom: 10 }}>From the editor · sample pack v{(bag.rev || 0) + 1} · tap a reel to preview</div>
-        <div className="reel-strip" role="list">
-          {SAMPLE_REELS.map((reel) => {
-            const on = reel.id === activeReel
-            return (
-              <button
-                key={reel.id}
-                type="button"
-                role="listitem"
-                className={`reel-card${on ? ' on' : ''}`}
-                onClick={() => {
-                  setActiveReel(reel.id)
-                  bag.cutSec = 0
-                  tick((n) => n + 1)
-                }}
-              >
-                <span className="reel-card-label">{reel.label}</span>
-                <span className="reel-card-frame">
-                  <video
-                    muted
-                    playsInline
-                    preload="metadata"
-                    src={sampleReelUrl(reel.id, false)}
-                    onLoadedMetadata={(e) => {
-                      try { e.currentTarget.currentTime = 0.05 } catch { /* ignore */ }
-                    }}
-                  />
-                </span>
-                <span className="reel-card-cap">{reel.caption}</span>
-              </button>
-            )
-          })}
+        <div className="mut" style={{ marginBottom: 10 }}>
+          From the editor · cut v{(bag.rev || 0) + 1}
+          {bag.sampleTitle ? ` · ${bag.sampleTitle}` : ''}
         </div>
         <div className="reel-player">
           <div className="reel-player-frame">
             <video
-              key={activeSrc}
+              key={bag.url}
               controls
               playsInline
               preload="auto"
-              src={activeSrc}
+              src={bag.url}
               onTimeUpdate={(e) => {
                 bag.cutSec = e.currentTarget.currentTime || 0
                 tick((n) => n + 1)
               }}
               onError={() => {
-                bag.chat = [...(bag.chat || []).slice(-30), { r: 'a', t: 'Could not play the sample reel. Reloading…' }]
-                bag.url = `${SAMPLE_EDITOR_CUT}?retry=${Date.now()}`
-                redraw()
+                bag.chat = [...(bag.chat || []).slice(-30), { r: 'a', t: 'Could not play the sample reel. Loading another…' }]
+                bag.url = null
+                bag.sampleUrl = ''
+                queueEditorCut(redraw, { revised: false, delayMs: 300, token, clientId })
               }}
             />
           </div>
-          <p className="mut" style={{ marginTop: 8 }}>{activeMeta.label} · {activeMeta.caption}</p>
         </div>
         {bag.st === 'accepted' ? <p><b>Accepted.</b></p> : null}
       </div>
       <div className="box w">
         <h3>Notes</h3>
         {bag.notes.length ? bag.notes.map((note) => (
-          <div className="item" key={`${note.reel || ''}${note.t}${note.x}`}>
-            <b>{note.reel ? `${note.reel} · ${note.t}` : note.t}</b>
+          <div className="item" key={`${note.t}${note.x}`}>
+            <b>{note.t}</b>
             <span className="g">{note.x}</span>
           </div>
-        )) : <p className="mut">Pause a sample reel and add a note at that moment.</p>}
+        )) : <p className="mut">Pause the sample and add a note at that moment.</p>}
         <textarea id="pv-note" placeholder="What should change here?" />
         <button type="button" className="btn" style={{ marginTop: 6 }} onClick={addNote}>Add note at {fmtCutTime(sec)}</button>
         <hr />
@@ -1648,7 +1622,7 @@ function Review({ redraw }) {
               const kept = [...bag.notes]
               bag.notes = []
               bag.chat = [...(bag.chat || []).slice(-30), { r: 'a', t: `Sent ${kept.length} note${kept.length === 1 ? '' : 's'} to the editor.` }]
-              queueEditorCut(redraw, { revised: true, delayMs: 1100 })
+              queueEditorCut(redraw, { revised: true, delayMs: 1100, token, clientId })
             }}
           >
             Ask for changes
@@ -1729,6 +1703,7 @@ function Publish({ redraw, token, clientId }) {
         title: p.title,
         targets: t,
         use_sample: true,
+        video_url: bag.sampleUrl || bag.url || undefined,
       })
       p.done = 'now'
       p.live = true
@@ -1762,6 +1737,7 @@ function Publish({ redraw, token, clientId }) {
         targets: t,
         scheduled_at: inputToScheduledAt(p.time),
         use_sample: true,
+        video_url: bag.sampleUrl || bag.url || undefined,
       })
       const post = out?.post || out
       p.done = 'sched'
