@@ -86,6 +86,7 @@ COL_GBP_OAUTH_STATES = "gbp_oauth_states"
 COL_GBP_REVIEW_DRAFTS = "gbp_review_drafts"
 COL_GBP_POST_DRAFTS = "gbp_post_drafts"
 COL_GBP_REVIEW_COUNTER = "gbp_review_counter"
+COL_CONTENT_SAMPLE_REELS = "content_sample_reels"
 
 CLIENT_PROFILE_KEYS = (
     "name",
@@ -3216,6 +3217,53 @@ def list_gbp_review_drafts(client_id: str, status: str | None = None) -> list[di
         if not isinstance(row, dict) or row.get("client_id") != client_id:
             continue
         if status and row.get("status") != status:
+            continue
+        rows.append(dict(row))
+    return rows
+
+
+def upsert_content_sample_reel(row: dict) -> dict:
+    """Upsert a packaged Content Review/Publish sample reel document."""
+    reel_id = str(row.get("id") or "").strip()
+    if not reel_id:
+        raise ValueError("content sample reel id is required")
+    body = {
+        "id": reel_id,
+        "filename": str(row.get("filename") or "").strip(),
+        "title": str(row.get("title") or "").strip(),
+        "duration_sec": int(row.get("duration_sec") or 60),
+        "bytes": int(row.get("bytes") or 0),
+        "active": bool(row.get("active", True)),
+        "updated_at": _iso(),
+    }
+    if _use_mongo():
+        get_db()[COL_CONTENT_SAMPLE_REELS].update_one(
+            {"id": reel_id},
+            {"$set": body, "$setOnInsert": {"created_at": _iso()}},
+            upsert=True,
+        )
+        return body
+    data = _load_file()
+    bucket = data.setdefault(COL_CONTENT_SAMPLE_REELS, {})
+    prev = bucket.get(reel_id) if isinstance(bucket.get(reel_id), dict) else {}
+    body["created_at"] = prev.get("created_at") or _iso()
+    bucket[reel_id] = body
+    _save_file(data)
+    return body
+
+
+def list_content_sample_reels(*, active_only: bool = True) -> list[dict]:
+    if _use_mongo():
+        query: dict[str, Any] = {}
+        if active_only:
+            query["active"] = True
+        rows = list(get_db()[COL_CONTENT_SAMPLE_REELS].find(query))
+        return [_strip_mongo_id(r) for r in rows]
+    rows = []
+    for row in (_load_file().get(COL_CONTENT_SAMPLE_REELS) or {}).values():
+        if not isinstance(row, dict):
+            continue
+        if active_only and not row.get("active", True):
             continue
         rows.append(dict(row))
     return rows

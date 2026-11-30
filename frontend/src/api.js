@@ -958,6 +958,11 @@ export const api = {
         ...(video_url ? { video_url } : {}),
       },
     }),
+  randomContentSampleReel: (token, clientId) =>
+    apiFetch('/client.content.sample-reel.random', {
+      token,
+      body: { client_id: clientId },
+    }),
   selectSocialPost: (token, clientId, postId) =>
     apiFetch('/social.post.select', {
       token,

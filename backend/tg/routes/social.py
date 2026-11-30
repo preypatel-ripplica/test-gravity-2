@@ -2409,12 +2409,64 @@ async def cron_social_generate_festivals(request: Request):
     )
     return {"status": "success", "generated_count": generated_count, "festival": festival_name}
 
+CONTENT_SAMPLES_DIR = Path(__file__).resolve().parents[1] / "static" / "content_samples"
+
+# Bundled ~60s quote reels with music (shipped under backend/tg/static/content_samples).
+CONTENT_SAMPLE_REEL_SEED = [
+    {
+        "id": "quote-1",
+        "filename": "quote-reel-1.mp4",
+        "title": "Discipline is choosing between what you want now and what you want most.",
+        "duration_sec": 60,
+    },
+    {
+        "id": "quote-2",
+        "filename": "quote-reel-2.mp4",
+        "title": "Small steps every day beat big plans you never start.",
+        "duration_sec": 60,
+    },
+    {
+        "id": "quote-3",
+        "filename": "quote-reel-3.mp4",
+        "title": "Your future is built in the hours nobody sees.",
+        "duration_sec": 60,
+    },
+    {
+        "id": "quote-4",
+        "filename": "quote-reel-4.mp4",
+        "title": "Consistency compounds. Show up again tomorrow.",
+        "duration_sec": 60,
+    },
+    {
+        "id": "quote-5",
+        "filename": "quote-reel-5.mp4",
+        "title": "Clarity comes from action, not from waiting to feel ready.",
+        "duration_sec": 60,
+    },
+]
+
+
+def _content_sample_path(filename: str) -> Path | None:
+    name = Path(str(filename or "")).name
+    if not name or name != filename.replace("\\", "/").split("/")[-1]:
+        return None
+    path = CONTENT_SAMPLES_DIR / name
+    if path.is_file() and path.stat().st_size > 0:
+        return path
+    return None
+
+
 def _sample_editor_cut_path() -> Path | None:
-    """Resolve the Content-wizard sample reel used when no real editor cut is uploaded yet."""
+    """Resolve a bundled Content sample reel for publish/review placeholders."""
+    # Prefer quote reels; fall back to legacy editor-cut.mp4.
+    for row in CONTENT_SAMPLE_REEL_SEED:
+        path = _content_sample_path(row["filename"])
+        if path:
+            return path
     here = Path(__file__).resolve()
     candidates = [
+        CONTENT_SAMPLES_DIR / "editor-cut.mp4",
         here.parents[3] / "frontend" / "public" / "samples" / "editor-cut.mp4",
-        here.parents[2] / "social_assets" / "samples" / "editor-cut.mp4",
         SOCIAL_ASSETS_DIR / "samples" / "editor-cut.mp4",
         SOCIAL_ASSETS_DIR / "uploaded_videos" / "editor-cut.mp4",
     ]
@@ -2424,25 +2476,61 @@ def _sample_editor_cut_path() -> Path | None:
     return None
 
 
-async def _host_content_reel_video(*, video_url: str | None = None, use_sample: bool = True) -> str:
-    """
-    Return a Meta-fetchable HTTPS URL for a Content reel.
-    Prefers an explicit public video_url; otherwise hosts the sample editor cut.
-    """
-    explicit = str(video_url or "").strip()
-    if explicit.startswith("http://") or explicit.startswith("https://"):
-        return explicit
-    if not use_sample and not explicit:
-        raise HTTPException(status_code=400, detail="video_url is required when use_sample is false")
+def _ensure_content_sample_reels() -> list[dict]:
+    """Upsert bundled sample reel metadata into Mongo and return available rows."""
+    from backend.tg.database import list_content_sample_reels, upsert_content_sample_reel
 
-    sample = _sample_editor_cut_path()
-    if not sample:
+    available: list[dict] = []
+    for row in CONTENT_SAMPLE_REEL_SEED:
+        path = _content_sample_path(row["filename"])
+        if not path:
+            continue
+        doc = upsert_content_sample_reel(
+            {
+                **row,
+                "bytes": path.stat().st_size,
+                "active": True,
+            }
+        )
+        available.append(doc)
+    if available:
+        return available
+    # Last resort: legacy editor-cut if quote reels are missing from the image.
+    legacy = _content_sample_path("editor-cut.mp4") or _sample_editor_cut_path()
+    if legacy and legacy.is_file():
+        doc = upsert_content_sample_reel(
+            {
+                "id": "editor-cut",
+                "filename": legacy.name,
+                "title": "Sample editor cut",
+                "duration_sec": 5,
+                "bytes": legacy.stat().st_size,
+                "active": True,
+            }
+        )
+        return [doc]
+    existing = list_content_sample_reels(active_only=True)
+    return existing
+
+
+def _pick_content_sample_reel() -> dict:
+    rows = _ensure_content_sample_reels()
+    if not rows:
         raise HTTPException(
             status_code=500,
-            detail="Sample editor cut is missing on the server. Upload a video_url instead.",
+            detail="No content sample reels are packaged on the server.",
         )
-    content = sample.read_bytes()
-    filename = f"content-reel-{uuid.uuid4().hex}.mp4"
+    return random.choice(rows)
+
+
+def _public_content_sample_url(filename: str, *, base_url: str = "") -> str:
+    base = (base_url or settings.BASE_URL or "").rstrip("/")
+    name = Path(filename).name
+    return f"{base}/content.sample.asset/{name}" if base else f"/content.sample.asset/{name}"
+
+
+async def _host_bytes_for_meta(content: bytes, *, filename: str, local_path: Path | None = None) -> str:
+    """Upload sample bytes to GCS (or catbox/local fallback) so Meta can fetch the file."""
     try:
         return upload_bytes("uploaded_videos", filename, content, content_type="video/mp4")
     except Exception as exc:  # noqa: BLE001
@@ -2458,12 +2546,11 @@ async def _host_content_reel_video(*, video_url: str | None = None, use_sample: 
     if (not base) or ("localhost" in base) or ("127.0.0.1" in base) or ("ngrok" in base):
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
-                with sample.open("rb") as fh:
-                    up = await client.post(
-                        "https://catbox.moe/user/api.php",
-                        data={"reqtype": "fileupload"},
-                        files={"fileToUpload": (filename, fh, "video/mp4")},
-                    )
+                up = await client.post(
+                    "https://catbox.moe/user/api.php",
+                    data={"reqtype": "fileupload"},
+                    files={"fileToUpload": (filename, content, "video/mp4")},
+                )
                 if up.is_success and str(up.text or "").strip().startswith("http"):
                     return str(up.text).strip()
         except Exception as exc:  # noqa: BLE001
@@ -2472,6 +2559,81 @@ async def _host_content_reel_video(*, video_url: str | None = None, use_sample: 
     if not public_url:
         raise HTTPException(status_code=500, detail="Could not host reel video for Instagram.")
     return public_url
+
+
+async def _host_content_reel_video(*, video_url: str | None = None, use_sample: bool = True) -> str:
+    """
+    Return a Meta-fetchable HTTPS URL for a Content reel.
+    Prefers an explicit public video_url; otherwise hosts a bundled sample quote reel.
+    """
+    explicit = str(video_url or "").strip()
+    if explicit.startswith("http://") or explicit.startswith("https://"):
+        # Our own sample asset URLs still need a Meta-reachable host (GCS/catbox).
+        if "/content.sample.asset/" in explicit:
+            name = explicit.rstrip("/").split("/")[-1]
+            sample = _content_sample_path(name)
+            if sample:
+                return await _host_bytes_for_meta(
+                    sample.read_bytes(),
+                    filename=f"content-reel-{uuid.uuid4().hex}.mp4",
+                    local_path=sample,
+                )
+        return explicit
+    if not use_sample and not explicit:
+        raise HTTPException(status_code=400, detail="video_url is required when use_sample is false")
+
+    # Relative /content.sample.asset/… or bare filename from the Review step.
+    if explicit:
+        name = Path(explicit.replace("/content.sample.asset/", "")).name
+        sample = _content_sample_path(name)
+        if sample:
+            return await _host_bytes_for_meta(
+                sample.read_bytes(),
+                filename=f"content-reel-{uuid.uuid4().hex}.mp4",
+                local_path=sample,
+            )
+
+    row = _pick_content_sample_reel()
+    sample = _content_sample_path(row.get("filename") or "") or _sample_editor_cut_path()
+    if not sample:
+        raise HTTPException(
+            status_code=500,
+            detail="Sample reel files are missing on the server. Redeploy with content samples packaged.",
+        )
+    return await _host_bytes_for_meta(
+        sample.read_bytes(),
+        filename=f"content-reel-{uuid.uuid4().hex}.mp4",
+        local_path=sample,
+    )
+
+
+@router.get("/content.sample.asset/{filename}")
+async def content_sample_asset(filename: str):
+    """Serve a packaged Content sample reel (quote reels for Review / publish fallback)."""
+    path = _content_sample_path(filename)
+    if not path:
+        raise HTTPException(status_code=404, detail="Sample reel not found")
+    return FileResponse(path, media_type="video/mp4", filename=path.name)
+
+
+@router.post("/client.content.sample-reel.random")
+async def client_content_sample_reel_random(
+    request: Request,
+    body: schemas.SocialClientRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Return one random ~60s sample quote reel for the Content Review step."""
+    _require_client(current_user["username"], body.client_id)
+    row = _pick_content_sample_reel()
+    base = str(request.base_url).rstrip("/") or (settings.BASE_URL or "").rstrip("/")
+    url = _public_content_sample_url(row["filename"], base_url=base)
+    return {
+        "id": row.get("id"),
+        "title": row.get("title") or "Sample quote reel",
+        "filename": row.get("filename"),
+        "duration_sec": int(row.get("duration_sec") or 60),
+        "url": url,
+    }
 
 
 def _publish_content_reel_now(
