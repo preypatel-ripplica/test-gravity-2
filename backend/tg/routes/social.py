@@ -601,32 +601,51 @@ async def _generate_social_image(
             detail="OPENAI_API_KEY is missing, so image generation cannot run.",
         )
 
-    files = await _download_reference_images(references)
-    if not files:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No suitable Instagram reference images could be downloaded.",
-        )
-
-    data = {
-        "model": settings.OPENAI_IMAGE_MODEL,
-        "prompt": profession_for(client.get("id"), None).static_image_prompt(client=client, brief=brief, references=references, custom_prompt=custom_prompt),
-        "size": "1024x1024",
-        "quality": "medium",
-        "n": "1",
-        "output_format": "png",
-    }
+    prompt = profession_for(client.get("id"), None).static_image_prompt(
+        client=client, brief=brief, references=references, custom_prompt=custom_prompt
+    )
+    files = await _download_reference_images(references) if references else []
+    # With style refs → image edits. Without (new IG / no uploads) → text-to-image.
+    use_edits = bool(files)
     payload = None
     last_exc: Exception | None = None
     for attempt in range(2):
         try:
             async with httpx.AsyncClient(timeout=180.0) as http_client:
-                response = await http_client.post(
-                    "https://api.openai.com/v1/images/edits",
-                    headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
-                    data=data,
-                    files=files,
-                )
+                if use_edits:
+                    response = await http_client.post(
+                        "https://api.openai.com/v1/images/edits",
+                        headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                        data={
+                            "model": settings.OPENAI_IMAGE_MODEL,
+                            "prompt": prompt,
+                            "size": "1024x1024",
+                            "quality": "medium",
+                            "n": "1",
+                            "output_format": "png",
+                        },
+                        files=files,
+                    )
+                else:
+                    print(
+                        "[social:openai] no reference images — using images/generations",
+                        flush=True,
+                    )
+                    response = await http_client.post(
+                        "https://api.openai.com/v1/images/generations",
+                        headers={
+                            "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "model": settings.OPENAI_IMAGE_MODEL,
+                            "prompt": prompt,
+                            "size": "1024x1024",
+                            "quality": "medium",
+                            "n": 1,
+                            "output_format": "png",
+                        },
+                    )
                 response.raise_for_status()
                 payload = response.json()
                 break
@@ -1564,7 +1583,6 @@ async def social_post_draft_generate(
     current_user: dict = Depends(get_current_user),
 ):
     client = _require_client(current_user["username"], body.client_id)
-    _require_instagram_connection(body.client_id)
     source_type = (body.source_type or "").strip()
     script = None
     topic_id = None
@@ -1572,8 +1590,14 @@ async def social_post_draft_generate(
     content_plan_item_id = None
     generation_origin = None
     festive_prompt = body.custom_prompt
+    has_upload_refs = bool(
+        (body.reference_image_urls or "").strip() or (body.reference_media_ids or [])
+    )
+    # Idea/festival can generate without past IG style posts (text-to-image fallback).
+    allow_empty_refs = source_type in {"idea", "festival"}
 
     if source_type == "script":
+        _require_instagram_connection(body.client_id)
         if not body.content_plan_item_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select a script first")
         match = next(
@@ -1587,6 +1611,7 @@ async def social_post_draft_generate(
         topic_text = match.get("topic_text")
         content_plan_item_id = match.get("id")
     elif source_type in {"smart_pick", "manual_pick"}:
+        _require_instagram_connection(body.client_id)
         if not body.topic_id:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select a keyword first")
         match = next((item for item in profession_for(body.client_id, current_user["username"]).pick_static_keywords(client) if item["topic_id"] == body.topic_id), None)
@@ -1635,8 +1660,20 @@ async def social_post_draft_generate(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid source type")
 
     post_id = f"social:{uuid.uuid4()}"
-    media, auto_references, _ = await _fetch_instagram_media(body.client_id)
-    
+    media: list[dict] = []
+    auto_references: list[dict] = []
+    ig_conn = get_instagram_connection(body.client_id) or {}
+    if ig_conn.get("access_token") and ig_conn.get("instagram_user_id"):
+        try:
+            media, auto_references, _ = await _fetch_instagram_media(body.client_id)
+        except HTTPException as exc:
+            # Idea/festival can still generate without style refs; other sources need media.
+            if not allow_empty_refs and not has_upload_refs:
+                raise
+            print(f"[social.post-draft.generate] IG media fetch skipped: {exc.detail}", flush=True)
+    elif not allow_empty_refs and not has_upload_refs:
+        _require_instagram_connection(body.client_id)
+
     references = []
     if body.reference_media_ids or body.reference_image_urls:
         if body.reference_media_ids:
@@ -1650,7 +1687,7 @@ async def social_post_draft_generate(
     else:
         references = auto_references
 
-    if not references:
+    if not references and not allow_empty_refs:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No suitable static Instagram posts found for style references. Upload an image in Resources, or connect Instagram with past posts.",
@@ -2191,6 +2228,8 @@ def _coerce_social_draft(p: dict) -> schemas.SocialPostDraft:
         publish_targets=list(p.get("publish_targets") or ["instagram"]),
         queue_order=p.get("queue_order"),
         scheduled_at=p.get("scheduled_at"),
+        video_url=p.get("video_url"),
+        media_type=p.get("media_type"),
         generation_origin=p.get("generation_origin"),
         post_kind=p.get("post_kind"),
         instagram_post_id=p.get("instagram_post_id") or external.get("instagram"),
@@ -2370,9 +2409,262 @@ async def cron_social_generate_festivals(request: Request):
     )
     return {"status": "success", "generated_count": generated_count, "festival": festival_name}
 
+def _sample_editor_cut_path() -> Path | None:
+    """Resolve the Content-wizard sample reel used when no real editor cut is uploaded yet."""
+    here = Path(__file__).resolve()
+    candidates = [
+        here.parents[3] / "frontend" / "public" / "samples" / "editor-cut.mp4",
+        here.parents[2] / "social_assets" / "samples" / "editor-cut.mp4",
+        SOCIAL_ASSETS_DIR / "samples" / "editor-cut.mp4",
+        SOCIAL_ASSETS_DIR / "uploaded_videos" / "editor-cut.mp4",
+    ]
+    for path in candidates:
+        if path.is_file() and path.stat().st_size > 0:
+            return path
+    return None
+
+
+async def _host_content_reel_video(*, video_url: str | None = None, use_sample: bool = True) -> str:
+    """
+    Return a Meta-fetchable HTTPS URL for a Content reel.
+    Prefers an explicit public video_url; otherwise hosts the sample editor cut.
+    """
+    explicit = str(video_url or "").strip()
+    if explicit.startswith("http://") or explicit.startswith("https://"):
+        return explicit
+    if not use_sample and not explicit:
+        raise HTTPException(status_code=400, detail="video_url is required when use_sample is false")
+
+    sample = _sample_editor_cut_path()
+    if not sample:
+        raise HTTPException(
+            status_code=500,
+            detail="Sample editor cut is missing on the server. Upload a video_url instead.",
+        )
+    content = sample.read_bytes()
+    filename = f"content-reel-{uuid.uuid4().hex}.mp4"
+    try:
+        return upload_bytes("uploaded_videos", filename, content, content_type="video/mp4")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[content.reel] GCS upload failed: {exc}. Falling back to local/catbox.", flush=True)
+
+    local_dir = SOCIAL_ASSETS_DIR / "uploaded_videos"
+    local_dir.mkdir(parents=True, exist_ok=True)
+    (local_dir / filename).write_bytes(content)
+    base = (settings.BASE_URL or "").rstrip("/")
+    public_url = f"{base}/weekly.tracker.asset/uploaded_videos/{filename}" if base else ""
+
+    # Meta cannot fetch localhost; mirror to a public file host in local/dev.
+    if (not base) or ("localhost" in base) or ("127.0.0.1" in base) or ("ngrok" in base):
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
+                with sample.open("rb") as fh:
+                    up = await client.post(
+                        "https://catbox.moe/user/api.php",
+                        data={"reqtype": "fileupload"},
+                        files={"fileToUpload": (filename, fh, "video/mp4")},
+                    )
+                if up.is_success and str(up.text or "").strip().startswith("http"):
+                    return str(up.text).strip()
+        except Exception as exc:  # noqa: BLE001
+            print(f"[content.reel] catbox upload failed: {exc}", flush=True)
+
+    if not public_url:
+        raise HTTPException(status_code=500, detail="Could not host reel video for Instagram.")
+    return public_url
+
+
+def _publish_content_reel_now(
+    client_id: str,
+    *,
+    video_url: str,
+    caption: str,
+    targets: list[str],
+) -> dict:
+    """Publish a hosted reel URL to Instagram and/or Facebook synchronously."""
+    from backend.tg.routes.video import _publish_facebook_video, _publish_instagram_reel
+
+    targets = [str(t).lower() for t in (targets or ["instagram"]) if t]
+    if not targets:
+        targets = ["instagram"]
+
+    out: dict = {"video_url": video_url}
+    if "instagram" in targets:
+        _require_instagram_connection(client_id)
+        ig_id, ig_link = _publish_instagram_reel(
+            client_id,
+            video_url,
+            caption,
+            get_instagram_connection,
+        )
+        out["instagram_post_id"] = ig_id
+        out["instagram_permalink"] = ig_link
+    if "facebook" in targets:
+        fb = get_facebook_connection(client_id) or {}
+        if not fb.get("page_access_token") or not (fb.get("selected_page_id") or fb.get("page_id")):
+            raise HTTPException(status_code=400, detail="Facebook Page is not connected.")
+        fb_id, fb_link = _publish_facebook_video(
+            client_id,
+            video_url,
+            caption,
+            get_facebook_connection,
+        )
+        out["facebook_post_id"] = fb_id
+        out["facebook_permalink"] = fb_link
+    if "youtube" in targets:
+        raise HTTPException(
+            status_code=400,
+            detail="YouTube publish is not available from Content yet. Use the video tracker upload flow.",
+        )
+    return out
+
+
+@router.post("/client.content.reel.publish", response_model=schemas.ContentReelPublishResponse)
+async def client_content_reel_publish(
+    body: schemas.ContentReelPublishRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Publish the Content-wizard cut as a real Instagram Reel / Facebook video now."""
+    _require_client(current_user["username"], body.client_id)
+    caption = fit_social_caption(body.caption or body.title or "")
+    if "instagram" in [t.lower() for t in (body.targets or [])] and len(caption) > IG_CAPTION_MAX:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Caption must be {IG_CAPTION_MAX} characters or fewer for Instagram.",
+        )
+    video_url = await _host_content_reel_video(video_url=body.video_url, use_sample=body.use_sample)
+    published = _publish_content_reel_now(
+        body.client_id,
+        video_url=video_url,
+        caption=caption,
+        targets=list(body.targets or ["instagram"]),
+    )
+    post_id = f"content-reel:{uuid.uuid4()}"
+    save_social_post(
+        post_id,
+        {
+            "client_id": body.client_id,
+            "platform": "instagram",
+            "source_type": "content_reel",
+            "topic_id": f"content_reel_{uuid.uuid4()}",
+            "topic_text": (body.title or caption or "Content reel")[:120],
+            "brief": {
+                "headline": (body.title or "")[:80],
+                "subheadline": "",
+                "supporting_text": "",
+                "caption": caption,
+                "cta": "",
+            },
+            "image_status": "ready",
+            "image_url": None,
+            "video_url": video_url,
+            "media_type": "REELS",
+            "status": "published",
+            "publish_status": "published",
+            "publish_targets": [t.lower() for t in (body.targets or ["instagram"])],
+            "instagram_post_id": published.get("instagram_post_id"),
+            "instagram_permalink": published.get("instagram_permalink"),
+            "facebook_post_id": published.get("facebook_post_id"),
+            "facebook_permalink": published.get("facebook_permalink"),
+            "created_at": _now_iso(),
+        },
+    )
+    return schemas.ContentReelPublishResponse(
+        status="published",
+        post_id=post_id,
+        instagram_post_id=published.get("instagram_post_id"),
+        instagram_permalink=published.get("instagram_permalink"),
+        facebook_post_id=published.get("facebook_post_id"),
+        facebook_permalink=published.get("facebook_permalink"),
+        video_url=video_url,
+    )
+
+
+@router.post("/client.content.reel.schedule", response_model=schemas.SocialPostDraftResponse)
+async def client_content_reel_schedule(
+    body: schemas.ContentReelScheduleRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Queue a Content-wizard reel for real Meta publish at scheduled_at."""
+    _require_client(current_user["username"], body.client_id)
+    when = (body.scheduled_at or "").strip()
+    if not when:
+        raise HTTPException(status_code=400, detail="scheduled_at is required")
+    targets = [str(t).lower() for t in (body.targets or ["instagram"]) if t] or ["instagram"]
+    if "youtube" in targets:
+        raise HTTPException(
+            status_code=400,
+            detail="YouTube schedule is not available from Content yet.",
+        )
+    if "instagram" in targets:
+        _require_instagram_connection(body.client_id)
+    if "facebook" in targets:
+        fb = get_facebook_connection(body.client_id) or {}
+        if not fb.get("page_access_token") or not (fb.get("selected_page_id") or fb.get("page_id")):
+            raise HTTPException(status_code=400, detail="Facebook Page is not connected.")
+
+    caption = fit_social_caption(body.caption or body.title or "")
+    video_url = await _host_content_reel_video(video_url=body.video_url, use_sample=body.use_sample)
+    post_id = f"content-reel:{uuid.uuid4()}"
+    queued = fetch_scheduled_posts(body.client_id)
+    max_order = max([p.get("queue_order", 0) for p in queued] + [0])
+    post = save_social_post(
+        post_id,
+        {
+            "client_id": body.client_id,
+            "platform": "instagram",
+            "source_type": "content_reel",
+            "topic_id": f"content_reel_{uuid.uuid4()}",
+            "topic_text": (body.title or caption or "Content reel")[:120],
+            "brief": {
+                "headline": (body.title or "")[:80],
+                "subheadline": "",
+                "supporting_text": "",
+                "caption": caption,
+                "cta": "",
+            },
+            "image_status": "ready",
+            "image_url": None,
+            "video_url": video_url,
+            "media_type": "REELS",
+            "status": "queued",
+            "publish_status": "scheduled",
+            "publish_targets": targets,
+            "queue_order": max_order + 1,
+            "scheduled_at": when,
+            "created_at": _now_iso(),
+        },
+    )
+    return schemas.SocialPostDraftResponse(post=_coerce_social_draft(post))
+
+
 async def _publish_post_internal(request: Request, cid: str, target_post: dict) -> bool:
     try:
         targets = target_post.get("publish_targets") or ["instagram"]
+        video_url = str(target_post.get("video_url") or "").strip()
+        media_type = str(target_post.get("media_type") or "").upper()
+        if video_url and media_type in {"REELS", "VIDEO", "REEL"}:
+            caption = fit_social_caption(
+                (target_post.get("brief") or {}).get("caption")
+                or target_post.get("topic_text")
+                or ""
+            )
+            published = _publish_content_reel_now(
+                cid,
+                video_url=video_url,
+                caption=caption,
+                targets=list(targets),
+            )
+            target_post["publish_status"] = "published"
+            if published.get("instagram_post_id"):
+                target_post["instagram_post_id"] = published["instagram_post_id"]
+                target_post["instagram_permalink"] = published.get("instagram_permalink")
+            if published.get("facebook_post_id"):
+                target_post["facebook_post_id"] = published["facebook_post_id"]
+                target_post["facebook_permalink"] = published.get("facebook_permalink")
+            save_social_post(target_post["id"], target_post)
+            return True
+
         image_url_path = target_post.get("image_url")
         if not image_url_path:
             return False

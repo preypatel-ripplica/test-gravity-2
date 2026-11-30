@@ -80,19 +80,22 @@ export default function ClientVideoCalendar() {
       // Local drafts first so the grid appears immediately.
       const drafts = await loadDraftLibrary(clientId)
       setLibrary(drafts)
+      // Only Meta-backed Content publishes (live=true). Old mock local marks are ignored.
       const fromDrafts = (drafts?.pieces || [])
         .map((p) => {
           const done = p.pub?.done
+          if (!p.pub?.live) return null
           if (done !== 'sched' && done !== 'now') return null
           const when = parseWhen(p.pub?.time) || parseWhen(p.updatedAt)
           if (!when) return null
           return {
             id: `draft-${p.id}`,
             pieceId: p.id,
-            kind: done === 'sched' ? 'scheduled' : 'published-local',
+            kind: done === 'sched' ? 'scheduled' : 'published',
             title: (p.pub?.title || p.suggestion?.line || p.title || 'Video').replace(/\s+/g, ' ').trim().slice(0, 80),
             when,
             day: dayKey(when),
+            permalink: p.pub?.instagramPermalink || p.pub?.facebookPermalink || '',
             source: 'content',
           }
         })
@@ -100,12 +103,15 @@ export default function ClientVideoCalendar() {
       setItems(fromDrafts)
       setLoading(false)
 
-      // Reels + metrics in the background (slow Instagram analytics).
+      // Queued Meta schedules + live Instagram reels.
       const until = new Date()
       const since = new Date()
       since.setMonth(since.getMonth() - 2)
       const iso = (d) => d.toISOString().slice(0, 10)
-      const analytics = await api.instagramAnalytics(token, clientId, { since: iso(since), until: iso(until) }).catch(() => ({ reels: [] }))
+      const [analytics, queueRes] = await Promise.all([
+        api.instagramAnalytics(token, clientId, { since: iso(since), until: iso(until) }).catch(() => ({ reels: [] })),
+        api.listSocialPostQueue(token, clientId).catch(() => ({ posts: [] })),
+      ])
       const published = (analytics.reels || [])
         .map((r) => {
           const when = parseWhen(r.timestamp)
@@ -126,7 +132,23 @@ export default function ClientVideoCalendar() {
           }
         })
         .filter(Boolean)
-      setItems([...published, ...fromDrafts])
+      const fromQueue = (queueRes?.posts || [])
+        .filter((post) => String(post.media_type || '').toUpperCase() === 'REELS' || post.video_url || post.source_type === 'content_reel')
+        .map((post) => {
+          const when = parseWhen(post.scheduled_at)
+          if (!when) return null
+          return {
+            id: `queue-${post.id}`,
+            postId: post.id,
+            kind: 'scheduled',
+            title: (post.brief?.caption || post.topic_text || 'Scheduled reel').replace(/\s+/g, ' ').trim().slice(0, 80),
+            when,
+            day: dayKey(when),
+            source: 'queue',
+          }
+        })
+        .filter(Boolean)
+      setItems([...published, ...fromQueue, ...fromDrafts])
     } catch (err) {
       setError(err?.message || 'Could not load calendar.')
       setItems([])

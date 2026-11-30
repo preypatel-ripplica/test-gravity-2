@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import api from '../api'
 import InstagramAnalyticsDashboard from '../components/InstagramAnalyticsDashboard'
@@ -43,6 +43,14 @@ DATA.posts.forEach((p) => {
 const STEPS = [['Ideate', 'Sparks to commit'], ['Script', 'Your words'], ['Resources', 'Voice and images'], ['Plan', 'Shot by shot'], ['Review', 'Watch the cut'], ['Publish', 'Post it yourself']]
 /** Real sample cut served by Vite from /public/samples (works offline). */
 const SAMPLE_EDITOR_CUT = '/samples/editor-cut.mp4'
+/** Placeholder reels shown in Review while the real editor cut is in progress. */
+const SAMPLE_REELS = [
+  { id: 'r1', label: 'Reel 1', caption: 'Hook · open strong' },
+  { id: 'r2', label: 'Reel 2', caption: 'Problem · make it real' },
+  { id: 'r3', label: 'Reel 3', caption: 'Insight · the turn' },
+  { id: 'r4', label: 'Reel 4', caption: 'Proof · show it' },
+  { id: 'r5', label: 'Reel 5', caption: 'CTA · what next' },
+]
 let editorCutTimer = null
 function fmtCutTime(sec) {
   const s = Math.max(0, Math.floor(sec || 0))
@@ -51,6 +59,9 @@ function fmtCutTime(sec) {
 function sampleCutUrl(revised = false) {
   // Cache-bust so “ask for changes” clearly reloads a fresh editor cut.
   return `${SAMPLE_EDITOR_CUT}?v=${(bag.rev || 0) + (revised ? 1 : 0)}`
+}
+function sampleReelUrl(reelId, revised = false) {
+  return `${SAMPLE_EDITOR_CUT}?reel=${encodeURIComponent(reelId)}&v=${(bag.rev || 0) + (revised ? 1 : 0)}`
 }
 function deliverEditorCut(redraw, { revised = false } = {}) {
   if (editorCutTimer) { clearTimeout(editorCutTimer); editorCutTimer = null }
@@ -498,6 +509,30 @@ export default function ClientContent({ view = 'new' }) {
     api.instagramAnalytics(token, clientId, { since: iso(since), until: iso(until) })
       .then((data) => { if (!stop) setPosts({ reels: data.reels || [], handle: data.instagram || '' }) })
       .catch(() => { if (!stop) setPosts({ reels: [], handle: '', error: 'Could not read posts.' }) })
+    // Prefetch Meta connection flags so Publish shows Connected without a fake Connect click.
+    Promise.all([
+      api.getInstagramConfig(token, clientId).catch(() => null),
+      api.getFacebookConfig(token, clientId).catch(() => null),
+    ]).then(([ig, fb]) => {
+      if (stop) return
+      const igConn = ig?.connection || {}
+      const fbConn = fb?.connection || {}
+      const igOk = !!(igConn.connected || igConn.instagram_user_id)
+      const fbOk = !!(fbConn.connected && fbConn.selected_page_id)
+      bag.conn = {
+        ...bag.conn,
+        Instagram: igOk,
+        Facebook: fbOk,
+        YouTube: false,
+        InstagramUsername: igConn.instagram_username || '',
+        FacebookPage: fbConn.selected_page_name || '',
+      }
+      if (igOk) {
+        bag.pub = bag.pub || {}
+        bag.pub.ch = { ...(bag.pub.ch || {}), Instagram: true }
+      }
+      bump((n) => n + 1)
+    })
     return () => { stop = true }
   }, [view, token, clientId])
 
@@ -1227,7 +1262,7 @@ export default function ClientContent({ view = 'new' }) {
       {bag.step === 2 && <Resources rec={rec} redraw={redraw} move={move} />}
       {bag.step === 3 && <Plan redraw={redraw} move={move} />}
       {bag.step === 4 && <Review redraw={redraw} />}
-      {bag.step === 5 && <Publish redraw={redraw} />}
+      {bag.step === 5 && <Publish redraw={redraw} token={token} clientId={clientId} />}
     </div>
   )
 }
@@ -1482,7 +1517,12 @@ function Plan({ redraw, move }) {
 
 function Review({ redraw }) {
   const [, tick] = useState(0)
+  const [activeReel, setActiveReel] = useState(SAMPLE_REELS[0].id)
   const sec = Number(bag.cutSec) || 0
+  const activeMeta = SAMPLE_REELS.find((r) => r.id === activeReel) || SAMPLE_REELS[0]
+  const activeSrc = bag.url
+    ? sampleReelUrl(activeMeta.id, false)
+    : null
 
   useEffect(() => {
     // Replace broken remote / mock URLs from older drafts with the local sample file.
@@ -1501,7 +1541,7 @@ function Review({ redraw }) {
       <div className="wait">
         <span className="pulse" />
         <h2>{bag.rev ? 'Changes are with the editor' : 'Editor is cutting the video'}</h2>
-        <p className="mut">Hang on — the cut will show here for review in a moment.</p>
+        <p className="mut">Hang on — sample reel drafts will show here for review in a moment.</p>
         <p>Sent: {bag.script.filter((x) => x.trim()).length} script lines · {bag.voice ? 'voice' : 'no voice'} · {bag.imgs.length} images · {bag.planMode === 'editor' ? 'editor will plan shots' : `${bag.shots.length} shots`}{bag.rev ? ` · revision ${bag.rev}` : ''}</p>
       </div>
     )
@@ -1512,7 +1552,7 @@ function Review({ redraw }) {
     const text = el?.value?.trim()
     if (!text) return
     const t = Math.floor(Number(bag.cutSec) || 0)
-    bag.notes.push({ t: fmtCutTime(t), x: text })
+    bag.notes.push({ t: fmtCutTime(t), x: text, reel: activeMeta.label })
     el.value = ''
     redraw()
   }
@@ -1520,28 +1560,74 @@ function Review({ redraw }) {
   return (
     <div className="cols" style={{ gridTemplateColumns: '1fr 320px' }}>
       <div>
-        <div className="mut" style={{ marginBottom: 8 }}>From the editor · cut v{(bag.rev || 0) + 1}</div>
-        <video
-          key={bag.url}
-          controls
-          playsInline
-          preload="auto"
-          src={bag.url}
-          onTimeUpdate={(e) => {
-            bag.cutSec = e.currentTarget.currentTime || 0
-            tick((n) => n + 1)
-          }}
-          onError={() => {
-            bag.chat = [...(bag.chat || []).slice(-30), { r: 'a', t: 'Could not play the editor cut. Reloading the sample file…' }]
-            bag.url = `${SAMPLE_EDITOR_CUT}?retry=${Date.now()}`
-            redraw()
-          }}
-        />
+        <div className="review-sample-banner" role="status">
+          <b>Sample reels only.</b>
+          {' '}These are placeholder cuts so you can review the format. Our team is still working on your real video — the final edit will replace these when ready.
+        </div>
+        <div className="mut" style={{ marginBottom: 10 }}>From the editor · sample pack v{(bag.rev || 0) + 1} · tap a reel to preview</div>
+        <div className="reel-strip" role="list">
+          {SAMPLE_REELS.map((reel) => {
+            const on = reel.id === activeReel
+            return (
+              <button
+                key={reel.id}
+                type="button"
+                role="listitem"
+                className={`reel-card${on ? ' on' : ''}`}
+                onClick={() => {
+                  setActiveReel(reel.id)
+                  bag.cutSec = 0
+                  tick((n) => n + 1)
+                }}
+              >
+                <span className="reel-card-label">{reel.label}</span>
+                <span className="reel-card-frame">
+                  <video
+                    muted
+                    playsInline
+                    preload="metadata"
+                    src={sampleReelUrl(reel.id, false)}
+                    onLoadedMetadata={(e) => {
+                      try { e.currentTarget.currentTime = 0.05 } catch { /* ignore */ }
+                    }}
+                  />
+                </span>
+                <span className="reel-card-cap">{reel.caption}</span>
+              </button>
+            )
+          })}
+        </div>
+        <div className="reel-player">
+          <div className="reel-player-frame">
+            <video
+              key={activeSrc}
+              controls
+              playsInline
+              preload="auto"
+              src={activeSrc}
+              onTimeUpdate={(e) => {
+                bag.cutSec = e.currentTarget.currentTime || 0
+                tick((n) => n + 1)
+              }}
+              onError={() => {
+                bag.chat = [...(bag.chat || []).slice(-30), { r: 'a', t: 'Could not play the sample reel. Reloading…' }]
+                bag.url = `${SAMPLE_EDITOR_CUT}?retry=${Date.now()}`
+                redraw()
+              }}
+            />
+          </div>
+          <p className="mut" style={{ marginTop: 8 }}>{activeMeta.label} · {activeMeta.caption}</p>
+        </div>
         {bag.st === 'accepted' ? <p><b>Accepted.</b></p> : null}
       </div>
       <div className="box w">
         <h3>Notes</h3>
-        {bag.notes.length ? bag.notes.map((note) => <div className="item" key={note.t + note.x}><b>{note.t}</b><span className="g">{note.x}</span></div>) : <p className="mut">Pause the video and add a note at that moment.</p>}
+        {bag.notes.length ? bag.notes.map((note) => (
+          <div className="item" key={`${note.reel || ''}${note.t}${note.x}`}>
+            <b>{note.reel ? `${note.reel} · ${note.t}` : note.t}</b>
+            <span className="g">{note.x}</span>
+          </div>
+        )) : <p className="mut">Pause a sample reel and add a note at that moment.</p>}
         <textarea id="pv-note" placeholder="What should change here?" />
         <button type="button" className="btn" style={{ marginTop: 6 }} onClick={addNote}>Add note at {fmtCutTime(sec)}</button>
         <hr />
@@ -1567,9 +1653,11 @@ function Review({ redraw }) {
   )
 }
 
-function Publish({ redraw }) {
+function Publish({ redraw, token, clientId }) {
   const p = bag.pub
   const T = bag.script.filter((x) => x.trim())
+  const [connLoading, setConnLoading] = useState(true)
+
   if (!p.title && !p.cap) {
     p.title = bag.suggestion?.line || T[0] || ''
     p.cap = `${(bag.suggestion?.points || T.slice(1)).join('\n')}\n\n#${(bag.cluster || 'health').replace(/\W/g, '')}`
@@ -1579,40 +1667,225 @@ function Publish({ redraw }) {
     d.setHours(8, 0, 0, 0)
     p.time = new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16)
   }
-  if (p.done) {
-    return <div className="wait"><h2>{p.done === 'now' ? 'Published' : 'Scheduled'}</h2><p>{Object.keys(p.ch).filter((k) => p.ch[k]).join(', ')}{p.done === 'now' ? '' : ` · ${p.time.replace('T', ' ')}`}</p>{p.done !== 'now' ? <button type="button" className="btn" onClick={() => { p.done = false; redraw() }}>Pull back</button> : null}</div>
+
+  useEffect(() => {
+    if (!token || !clientId) {
+      setConnLoading(false)
+      return undefined
+    }
+    let stop = false
+    setConnLoading(true)
+    ;(async () => {
+      const [ig, fb] = await Promise.all([
+        api.getInstagramConfig(token, clientId).catch(() => null),
+        api.getFacebookConfig(token, clientId).catch(() => null),
+      ])
+      if (stop) return
+      const igConn = ig?.connection || {}
+      const fbConn = fb?.connection || {}
+      const igOk = !!(igConn.connected || igConn.instagram_user_id)
+      const fbOk = !!(
+        (fbConn.connected || fbConn.facebook_user_id)
+        && fbConn.selected_page_id
+      )
+      bag.conn = {
+        ...bag.conn,
+        Instagram: igOk,
+        Facebook: fbOk,
+        YouTube: false,
+        InstagramUsername: igConn.instagram_username || '',
+        FacebookPage: fbConn.selected_page_name || '',
+      }
+      // Always pre-check Instagram when already connected in Connections.
+      if (igOk) p.ch.Instagram = true
+      if (!fbOk) p.ch.Facebook = false
+      setConnLoading(false)
+      redraw({ skipPersist: true })
+    })()
+    return () => { stop = true }
+  }, [token, clientId])
+
+  const targets = () => {
+    const list = []
+    if (p.ch.Instagram && bag.conn.Instagram) list.push('instagram')
+    if (p.ch.Facebook && bag.conn.Facebook) list.push('facebook')
+    return list
   }
+
+  async function publishNow() {
+    const t = targets()
+    if (!t.length || p.busy) return
+    p.busy = 'publish'
+    p.error = ''
+    redraw({ skipPersist: true })
+    try {
+      const out = await api.publishContentReel(token, clientId, {
+        caption: p.cap,
+        title: p.title,
+        targets: t,
+        use_sample: true,
+      })
+      p.done = 'now'
+      p.live = true
+      p.socialPostId = out?.post_id || null
+      p.instagramPermalink = out?.instagram_permalink || ''
+      p.facebookPermalink = out?.facebook_permalink || ''
+      p.error = ''
+    } catch (err) {
+      p.error = err?.message || 'Publish failed.'
+    }
+    p.busy = ''
+    redraw()
+  }
+
+  async function schedulePost() {
+    const t = targets()
+    if (!t.length || p.busy) return
+    if (!p.time) {
+      p.error = 'Pick a schedule time.'
+      redraw({ skipPersist: true })
+      return
+    }
+    p.busy = 'sched'
+    p.error = ''
+    redraw({ skipPersist: true })
+    try {
+      // datetime-local is wall clock without TZ; send as local ISO-ish string cron already parses.
+      const out = await api.scheduleContentReel(token, clientId, {
+        caption: p.cap,
+        title: p.title,
+        targets: t,
+        scheduled_at: p.time.length === 16 ? `${p.time}:00` : p.time,
+        use_sample: true,
+      })
+      const post = out?.post || out
+      p.done = 'sched'
+      p.live = true
+      p.socialPostId = post?.id || null
+      p.error = ''
+    } catch (err) {
+      p.error = err?.message || 'Schedule failed.'
+    }
+    p.busy = ''
+    redraw()
+  }
+
+  async function pullBack() {
+    if (!p.socialPostId || p.busy) {
+      p.done = false
+      p.live = false
+      redraw()
+      return
+    }
+    p.busy = 'pull'
+    redraw({ skipPersist: true })
+    try {
+      await api.removeSocialPostFromQueue(token, clientId, p.socialPostId)
+      p.done = false
+      p.live = false
+      p.socialPostId = null
+      p.error = ''
+    } catch (err) {
+      p.error = err?.message || 'Could not unschedule.'
+    }
+    p.busy = ''
+    redraw()
+  }
+
+  if (p.done) {
+    const channels = Object.keys(p.ch).filter((k) => p.ch[k] && bag.conn[k])
+    return (
+      <div className="wait">
+        <h2>{p.done === 'now' ? 'Published to Meta' : 'Scheduled on Meta'}</h2>
+        <p>
+          {channels.join(', ') || 'Selected channels'}
+          {p.done === 'now' ? '' : ` · ${String(p.time || '').replace('T', ' ')}`}
+        </p>
+        {p.instagramPermalink ? (
+          <p><a href={p.instagramPermalink} target="_blank" rel="noreferrer">Open on Instagram</a></p>
+        ) : null}
+        {p.facebookPermalink ? (
+          <p><a href={p.facebookPermalink} target="_blank" rel="noreferrer">Open on Facebook</a></p>
+        ) : null}
+        {p.done === 'now' && !p.instagramPermalink && !p.facebookPermalink ? (
+          <p className="mut">Posted. It can take a minute to appear on the profile.</p>
+        ) : null}
+        {p.done === 'sched' ? (
+          <button type="button" className="btn" disabled={!!p.busy} onClick={pullBack}>
+            {p.busy === 'pull' ? 'Pulling back…' : 'Pull back'}
+          </button>
+        ) : null}
+        {p.error ? <p style={{ color: '#991b1b', marginTop: 10 }}>{p.error}</p> : null}
+      </div>
+    )
+  }
+
   const covers = [...bag.imgs.map((u) => ({ u })), { t: p.title }]
+  const canPublish = targets().length > 0 && !p.busy
   return (
     <div className="cols" style={{ gridTemplateColumns: '1fr 320px' }}>
       <div className="box w">
         <h3>Title and caption</h3>
-        <div className="mut">Drafted from your script. Edit anything.</div>
+        <div className="mut">Drafted from your script. This caption goes live on Instagram / Facebook.</div>
         <label>Title</label><input value={p.title} onChange={(e) => { p.title = e.target.value; redraw() }} />
         <label>Caption</label><textarea rows={6} value={p.cap} onChange={(e) => { p.cap = e.target.value; redraw() }} />
         <label>Cover</label>
         <div className="cov">{covers.map((c, i) => <button type="button" key={i} className={p.cover === i ? 'on' : ''} style={c.u ? { backgroundImage: `url(${c.u})` } : undefined} onClick={() => { p.cover = i; redraw() }}>{c.t ? c.t.slice(0, 40) : ''}</button>)}</div>
+        <p className="mut" style={{ marginTop: 10 }}>
+          Publishes the sample editor cut as a real Reel while your team finishes the final edit.
+        </p>
       </div>
       <div className="box">
         <h3>Where and when</h3>
-        {['Instagram', 'Facebook', 'YouTube'].map((c) => (
+        {connLoading ? <p className="mut">Checking connections…</p> : null}
+        {['Instagram', 'Facebook'].map((c) => (
           <div className="plat" key={c}>
-            <label style={{ margin: 0 }}><input type="checkbox" style={{ width: 'auto' }} disabled={!bag.conn[c]} checked={!!p.ch[c]} onChange={(e) => { p.ch[c] = e.target.checked; redraw() }} /> {c}</label>
-            {bag.conn[c] ? <span className="mut">Connected</span> : <button type="button" className="btn" onClick={() => { bag.conn[c] = true; p.ch[c] = true; redraw() }}>Connect {c}</button>}
+            <label style={{ margin: 0 }}>
+              <input
+                type="checkbox"
+                style={{ width: 'auto' }}
+                disabled={!bag.conn[c] || !!p.busy}
+                checked={!!p.ch[c] && !!bag.conn[c]}
+                onChange={(e) => { p.ch[c] = e.target.checked; redraw() }}
+              />{' '}
+              {c}
+            </label>
+            {bag.conn[c] ? (
+              <span className="mut">
+                Connected
+                {c === 'Instagram' && bag.conn.InstagramUsername ? ` · @${bag.conn.InstagramUsername}` : ''}
+                {c === 'Facebook' && bag.conn.FacebookPage ? ` · ${bag.conn.FacebookPage}` : ''}
+              </span>
+            ) : (
+              <Link className="btn" to={`/clients/${clientId}/profile/connections/${c.toLowerCase()}`}>
+                Connect {c}
+              </Link>
+            )}
           </div>
         ))}
+        <div className="plat">
+          <label style={{ margin: 0 }}>
+            <input type="checkbox" style={{ width: 'auto' }} disabled checked={false} onChange={() => {}} /> YouTube
+          </label>
+          <span className="mut">Use tracker upload</span>
+        </div>
         <label>Time</label>
-        <input type="datetime-local" value={p.time} onChange={(e) => { p.time = e.target.value; redraw() }} />
+        <input type="datetime-local" value={p.time} disabled={!!p.busy} onChange={(e) => { p.time = e.target.value; redraw() }} />
         <div style={{ marginTop: 8 }}>
-          <button type="button" className="btn" onClick={() => setWhen('now', redraw)}>Now</button>{' '}
-          <button type="button" className="btn" onClick={() => setWhen('eve', redraw)}>Today 7pm</button>{' '}
-          <button type="button" className="btn" onClick={() => setWhen('tom', redraw)}>Tomorrow 8am</button>
+          <button type="button" className="btn" disabled={!!p.busy} onClick={() => setWhen('now', redraw)}>Now</button>{' '}
+          <button type="button" className="btn" disabled={!!p.busy} onClick={() => setWhen('eve', redraw)}>Today 7pm</button>{' '}
+          <button type="button" className="btn" disabled={!!p.busy} onClick={() => setWhen('tom', redraw)}>Tomorrow 8am</button>
         </div>
+        {p.error ? <p style={{ color: '#991b1b', marginTop: 10, fontSize: 13 }}>{p.error}</p> : null}
         <div className="row" style={{ marginTop: 14, gap: 8 }}>
-          <button type="button" className="btn pri" style={{ flex: 1 }} disabled={!Object.values(p.ch).some(Boolean)} onClick={() => { p.done = 'now'; redraw() }}>Publish now</button>
-          <button type="button" className="btn" style={{ flex: 1 }} disabled={!Object.values(p.ch).some(Boolean)} onClick={() => { p.done = 'sched'; redraw() }}>Schedule</button>
+          <button type="button" className="btn pri" style={{ flex: 1 }} disabled={!canPublish} onClick={publishNow}>
+            {p.busy === 'publish' ? 'Publishing…' : 'Publish now'}
+          </button>
+          <button type="button" className="btn" style={{ flex: 1 }} disabled={!canPublish} onClick={schedulePost}>
+            {p.busy === 'sched' ? 'Scheduling…' : 'Schedule'}
+          </button>
         </div>
-        <p className="mut">Connect a channel, then publish or schedule. You can pull a schedule back before it goes out.</p>
+        <p className="mut">Publishes a real Reel to your connected Meta account. Schedule runs via the server cron.</p>
       </div>
     </div>
   )

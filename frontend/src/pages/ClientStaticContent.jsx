@@ -90,6 +90,9 @@ function blankPiece(partial = {}) {
     schedTime: partial.schedTime || '',
     done: partial.done || '',
     designerNote: partial.designerNote || '',
+    refinePrompt: partial.refinePrompt || '',
+    instagramPermalink: partial.instagramPermalink || '',
+    facebookPermalink: partial.facebookPermalink || '',
   }
 }
 
@@ -118,10 +121,13 @@ function serializePiece(p) {
     topicId: p.topicId || '',
     imageUrl: p.imageUrl || '',
     brief: p.brief || { headline: '', subheadline: '', caption: '', cta: '' },
+    instagramPermalink: p.instagramPermalink || '',
+    facebookPermalink: p.facebookPermalink || '',
     targets: p.targets || { Instagram: true, Facebook: false },
     schedTime: p.schedTime || '',
     done: p.done || '',
     designerNote: p.designerNote || '',
+    refinePrompt: p.refinePrompt || '',
   }
 }
 
@@ -205,6 +211,13 @@ export default function ClientStaticContent() {
   const [pastLoading, setPastLoading] = useState(false)
   const [pastError, setPastError] = useState('')
   const [topicIdeas, setTopicIdeas] = useState([])
+  const [conn, setConn] = useState({
+    Instagram: false,
+    Facebook: false,
+    InstagramUsername: '',
+    FacebookPage: '',
+    loading: true,
+  })
   const fileRef = useRef(null)
   const who = (user?.clients || []).find((c) => c.id === clientId || c.client_id === clientId)?.name || 'Your account'
 
@@ -256,11 +269,14 @@ export default function ClientStaticContent() {
     let stop = false
     setPastLoading(true)
     setPastError('')
+    setConn((c) => ({ ...c, loading: true }))
     Promise.all([
       api.getInstagramMedia(token, clientId, 24).catch((err) => ({ __err: err })),
       api.getSocialPostSources(token, clientId).catch(() => ({})),
+      api.getInstagramConfig(token, clientId).catch(() => null),
+      api.getFacebookConfig(token, clientId).catch(() => null),
     ])
-      .then(([mediaRes, sources]) => {
+      .then(([mediaRes, sources, ig, fb]) => {
         if (stop) return
         if (mediaRes?.__err) {
           setPastPosts([])
@@ -296,6 +312,25 @@ export default function ClientStaticContent() {
           if (merged.length >= 10) break
         }
         setTopicIdeas(merged)
+
+        const igConn = ig?.connection || {}
+        const fbConn = fb?.connection || {}
+        const igOk = !!(igConn.connected || igConn.instagram_user_id)
+        const fbOk = !!(fbConn.connected && fbConn.selected_page_id)
+        setConn({
+          Instagram: igOk,
+          Facebook: fbOk,
+          InstagramUsername: igConn.instagram_username || '',
+          FacebookPage: fbConn.selected_page_name || '',
+          loading: false,
+        })
+        // Align targets with real Connections (don't leave IG checked when disconnected).
+        bag.targets = {
+          Instagram: igOk ? (bag.targets?.Instagram !== false) : false,
+          Facebook: fbOk ? !!bag.targets?.Facebook : false,
+        }
+        if (igOk) bag.targets.Instagram = true
+        bump((n) => n + 1)
       })
       .finally(() => { if (!stop) setPastLoading(false) })
     return () => { stop = true }
@@ -360,10 +395,17 @@ export default function ClientStaticContent() {
     redraw()
   }
 
-  async function generateAi() {
+  async function generateAi({ refine = false } = {}) {
     if (bag.busy) return
-    bag.busy = 'ai'
+    const refineNote = String(bag.refinePrompt || '').trim()
+    if (refine && !refineNote) {
+      bag.designerNote = 'Describe what to change, then click Ask AI to change.'
+      redraw({ skipPersist: true })
+      return
+    }
+    bag.busy = refine ? 'refine' : 'ai'
     bag.createMode = 'ai'
+    bag.designerNote = ''
     redraw({ skipPersist: true })
     try {
       const similar = Array.isArray(bag.similarPosts) ? bag.similarPosts : []
@@ -373,11 +415,24 @@ export default function ClientStaticContent() {
         `Topic / message: ${bag.idea}`,
         similar.length
           ? `Match the visual style and format of these previous posts (do not copy their text):\n${similar.map((s, i) => `${i + 1}. """${s.caption || 'see reference image'}"""`).join('\n')}\nThe new message is the Topic above.`
-          : 'Create a clear, original static Instagram post for this topic.',
+          : 'Create a clear, original static Instagram post for this topic. Clean modern layout, readable on-image text, no watermarks.',
+        refine && refineNote
+          ? [
+              'This is a revision of an existing draft.',
+              `Current headline: ${bag.brief?.headline || '(none)'}`,
+              `Current caption: ${bag.brief?.caption || '(none)'}`,
+              `User change request: ${refineNote}`,
+              'Keep what still works; apply the requested changes to copy and artwork.',
+            ].join('\n')
+          : '',
       ].filter(Boolean).join('\n')
       const refs = [...bag.imgs]
       for (const s of similar) {
         if (s.url && !refs.includes(s.url)) refs.unshift(s.url)
+      }
+      // When refining, feed the current artwork back as a style/content reference.
+      if (refine && bag.imageUrl && !refs.includes(bag.imageUrl)) {
+        refs.unshift(bag.imageUrl)
       }
       const out = await api.generateSocialPostDraft(token, clientId, {
         source_type: 'idea',
@@ -398,10 +453,11 @@ export default function ClientStaticContent() {
         caption: post.brief?.caption || '',
         cta: post.brief?.cta || '',
       }
+      if (refine) bag.refinePrompt = ''
       bag.step = 2
       bag.max = Math.max(bag.max || 0, 2)
     } catch (err) {
-      bag.designerNote = err?.message || 'Could not generate the post.'
+      bag.designerNote = err?.message || (refine ? 'Could not update the post.' : 'Could not generate the post.')
     }
     bag.busy = ''
     redraw()
@@ -440,13 +496,28 @@ export default function ClientStaticContent() {
     redraw()
   }
 
+  function selectedTargets() {
+    const list = []
+    if (bag.targets.Instagram && conn.Instagram) list.push('instagram')
+    if (bag.targets.Facebook && conn.Facebook) list.push('facebook')
+    return list
+  }
+
   async function publishNow() {
     if (!bag.socialPostId || bag.busy) return
+    const targets = selectedTargets()
+    if (!targets.length) {
+      bag.designerNote = 'Connect Instagram or Facebook in Connections, then select a channel.'
+      redraw({ skipPersist: true })
+      return
+    }
     bag.busy = 'publish'
+    bag.designerNote = ''
     redraw({ skipPersist: true })
     try {
-      const targets = Object.entries(bag.targets).filter(([, on]) => on).map(([k]) => k.toLowerCase())
-      await api.publishSocialPost(token, clientId, bag.socialPostId, bag.brief.caption, targets.length ? targets : ['instagram'])
+      const out = await api.publishSocialPost(token, clientId, bag.socialPostId, bag.brief.caption, targets)
+      bag.instagramPermalink = out?.instagram_permalink || ''
+      bag.facebookPermalink = out?.facebook_permalink || ''
       bag.done = 'now'
       bag.step = 3
       bag.max = 3
@@ -459,12 +530,18 @@ export default function ClientStaticContent() {
 
   async function schedulePost() {
     if (!bag.socialPostId || bag.busy) return
+    const targets = selectedTargets()
+    if (!targets.length) {
+      bag.designerNote = 'Connect Instagram or Facebook in Connections, then select a channel.'
+      redraw({ skipPersist: true })
+      return
+    }
     if (!bag.schedTime) bag.schedTime = defaultSchedTime()
     bag.busy = 'sched'
+    bag.designerNote = ''
     redraw({ skipPersist: true })
     try {
-      const targets = Object.entries(bag.targets).filter(([, on]) => on).map(([k]) => k.toLowerCase())
-      await api.addSocialPostToQueue(token, clientId, bag.socialPostId, targets.length ? targets : ['instagram'], bag.schedTime)
+      await api.addSocialPostToQueue(token, clientId, bag.socialPostId, targets, bag.schedTime)
       bag.done = 'sched'
       bag.step = 3
       bag.max = 3
@@ -683,9 +760,9 @@ export default function ClientStaticContent() {
               <div className="box w">
                 <h3>Create</h3>
                 <div className="mut" style={{ marginBottom: 12 }}>Generate with AI, or ask the designer to make it.</div>
-                <button type="button" className={`choice${bag.createMode === 'ai' ? ' on' : ''}`} disabled={!!bag.busy} onClick={generateAi}>
+                <button type="button" className={`choice${bag.createMode === 'ai' ? ' on' : ''}`} disabled={!!bag.busy} onClick={() => generateAi()}>
                   <b>{bag.busy === 'ai' ? 'Generating…' : 'Generate with AI'}</b>
-                  <span>Writes the caption and creates the artwork from your idea and images.</span>
+                  <span>Writes the caption and creates the artwork from your idea{bag.imgs.length || bag.similarPosts?.length ? ' and style images' : ''}.</span>
                 </button>
                 <button type="button" className={`choice${bag.createMode === 'designer' ? ' on' : ''}`} disabled={!!bag.busy} onClick={requestDesigner}>
                   <b>Request designer</b>
@@ -739,17 +816,39 @@ export default function ClientStaticContent() {
                 <input value={bag.brief.headline} onChange={(e) => { bag.brief.headline = e.target.value; redraw() }} />
                 <label>Caption</label>
                 <textarea rows={5} value={bag.brief.caption} onChange={(e) => { bag.brief.caption = e.target.value; redraw() }} />
+                {bag.createMode === 'ai' ? (
+                  <>
+                    <label>Ask AI to change</label>
+                    <textarea
+                      rows={3}
+                      placeholder="e.g. Shorter headline, add a CTA, warmer colors, less text on image…"
+                      value={bag.refinePrompt || ''}
+                      disabled={!!bag.busy}
+                      onChange={(e) => { bag.refinePrompt = e.target.value; redraw({ skipPersist: true }) }}
+                    />
+                    <div className="row" style={{ marginTop: 8, gap: 8 }}>
+                      <button
+                        type="button"
+                        className="btn pri"
+                        disabled={!!bag.busy || !String(bag.refinePrompt || '').trim()}
+                        onClick={() => generateAi({ refine: true })}
+                      >
+                        {bag.busy === 'refine' ? 'Updating…' : 'Ask AI to change'}
+                      </button>
+                      <button type="button" className="btn" disabled={!!bag.busy} onClick={() => generateAi()}>
+                        {bag.busy === 'ai' ? 'Generating…' : 'Regenerate from scratch'}
+                      </button>
+                    </div>
+                    <p className="mut">Edit headline/caption yourself anytime, or describe a change and let AI revise the artwork + copy.</p>
+                  </>
+                ) : null}
                 <div className="row" style={{ marginTop: 12 }}>
-                  {bag.createMode === 'ai' ? (
-                    <button type="button" className="btn" disabled={!!bag.busy} onClick={generateAi}>
-                      {bag.busy === 'ai' ? 'Generating…' : 'Regenerate'}
-                    </button>
-                  ) : (
+                  {bag.createMode === 'designer' ? (
                     <button type="button" className="btn" disabled={!!bag.busy || !bag.imageUrl || !bag.brief.caption.trim()} onClick={saveDesignerDraft}>
                       {bag.busy === 'save' ? 'Saving…' : 'Save draft'}
                     </button>
-                  )}
-                  <button type="button" className="btn" onClick={() => { bag.createMode = ''; bag.imageUrl = ''; bag.socialPostId = ''; redraw() }}>Choose again</button>
+                  ) : null}
+                  <button type="button" className="btn" onClick={() => { bag.createMode = ''; bag.imageUrl = ''; bag.socialPostId = ''; bag.refinePrompt = ''; redraw() }}>Choose again</button>
                 </div>
                 <Nav
                   back={() => goStep(1, redraw)}
@@ -779,12 +878,18 @@ export default function ClientStaticContent() {
       {bag.step === 3 && (
         bag.done ? (
           <div className="wait">
-            <h2>{bag.done === 'now' ? 'Published' : 'Scheduled'}</h2>
+            <h2>{bag.done === 'now' ? 'Published to Meta' : 'Scheduled on Meta'}</h2>
             <p className="mut">
               {bag.done === 'now'
                 ? 'The post is live on the selected channels.'
-                : `Queued for ${bag.schedTime.replace('T', ' ')}. Change the time anytime in Calendar.`}
+                : `Queued for ${String(bag.schedTime || '').replace('T', ' ')}. Change the time anytime in Calendar.`}
             </p>
+            {bag.instagramPermalink ? (
+              <p><a href={bag.instagramPermalink} target="_blank" rel="noreferrer">Open on Instagram</a></p>
+            ) : null}
+            {bag.facebookPermalink ? (
+              <p><a href={bag.facebookPermalink} target="_blank" rel="noreferrer">Open on Facebook</a></p>
+            ) : null}
             <div className="row" style={{ justifyContent: 'center', marginTop: 14 }}>
               <Link className="btn" to={`/clients/${clientId}/social/schedule`}>Open Calendar</Link>
               <button type="button" className="btn pri" onClick={createPiece}>New post</button>
@@ -801,32 +906,65 @@ export default function ClientStaticContent() {
             </div>
             <div className="box">
               <h3>Where and when</h3>
+              {conn.loading ? <p className="mut">Checking connections…</p> : null}
               {['Instagram', 'Facebook'].map((c) => (
-                <label key={c} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <input
-                    type="checkbox"
-                    style={{ width: 'auto' }}
-                    checked={!!bag.targets[c]}
-                    onChange={(e) => { bag.targets[c] = e.target.checked; redraw() }}
-                  />
-                  {c}
-                </label>
+                <div key={c} className="plat" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                  <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: 0 }}>
+                    <input
+                      type="checkbox"
+                      style={{ width: 'auto' }}
+                      disabled={!conn[c] || !!bag.busy}
+                      checked={!!bag.targets[c] && !!conn[c]}
+                      onChange={(e) => { bag.targets[c] = e.target.checked; redraw() }}
+                    />
+                    {c}
+                  </label>
+                  {conn[c] ? (
+                    <span className="mut">
+                      Connected
+                      {c === 'Instagram' && conn.InstagramUsername ? ` · @${conn.InstagramUsername}` : ''}
+                      {c === 'Facebook' && conn.FacebookPage ? ` · ${conn.FacebookPage}` : ''}
+                    </span>
+                  ) : (
+                    <Link className="btn" to={`/clients/${clientId}/profile/connections/${c.toLowerCase()}`}>
+                      Connect {c}
+                    </Link>
+                  )}
+                </div>
               ))}
               <label>Schedule time</label>
               <input
                 type="datetime-local"
                 value={bag.schedTime || defaultSchedTime()}
+                disabled={!!bag.busy}
                 onChange={(e) => { bag.schedTime = e.target.value; redraw() }}
               />
+              {bag.designerNote ? <p style={{ color: '#991b1b', marginTop: 10, fontSize: 13 }}>{bag.designerNote}</p> : null}
               <div className="row" style={{ marginTop: 14 }}>
-                <button type="button" className="btn pri" style={{ flex: 1 }} disabled={!!bag.busy || !bag.socialPostId} onClick={publishNow}>
+                <button
+                  type="button"
+                  className="btn pri"
+                  style={{ flex: 1 }}
+                  disabled={!!bag.busy || !bag.socialPostId || !selectedTargets().length}
+                  onClick={publishNow}
+                >
                   {bag.busy === 'publish' ? 'Publishing…' : 'Publish now'}
                 </button>
-                <button type="button" className="btn" style={{ flex: 1 }} disabled={!!bag.busy || !bag.socialPostId} onClick={schedulePost}>
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ flex: 1 }}
+                  disabled={!!bag.busy || !bag.socialPostId || !selectedTargets().length}
+                  onClick={schedulePost}
+                >
                   {bag.busy === 'sched' ? 'Scheduling…' : 'Schedule'}
                 </button>
               </div>
               {!bag.socialPostId ? <p className="mut">Save or generate the draft in Create first.</p> : null}
+              {!conn.loading && !conn.Instagram && !conn.Facebook ? (
+                <p className="mut">Connect Instagram or a Facebook Page in Connections before publishing.</p>
+              ) : null}
+              <p className="mut">Publishes a real static post to Meta (not a local-only mark).</p>
             </div>
           </div>
         )
