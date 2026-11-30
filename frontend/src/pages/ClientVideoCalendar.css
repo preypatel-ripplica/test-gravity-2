@@ -34,11 +34,13 @@
 .vc-pill.sched em{color:var(--o);font-weight:700}
 .vc-pill:hover{filter:brightness(1.05)}
 .vc-more{font-size:11px;padding-left:2px}
-.vc-tip{position:fixed;z-index:40;transform:translate(-50%,-100%);width:260px;border:1px solid var(--ln);background:var(--bg);padding:10px;box-shadow:4px 4px 0 #0002;pointer-events:none}
+.vc-tip{position:fixed;z-index:40;transform:translate(-50%,calc(-100% - 6px));width:260px;border:1px solid var(--ln);background:var(--bg);padding:10px;box-shadow:4px 4px 0 #0002;pointer-events:auto}
+/* Invisible bridge so the cursor can move from the pill onto the card without closing. */
+.vc-tip::after{content:"";position:absolute;left:0;right:0;top:100%;height:18px}
 .vc-tip b{display:block;font:700 14px "Arial Narrow",Arial;margin-bottom:4px;line-height:1.25}
 .vc-tip-thumb{height:120px;background:#111 center/cover no-repeat;border:1px solid var(--ln);margin-bottom:8px}
 .vc-tip-metrics{display:flex;gap:10px;flex-wrap:wrap;margin:8px 0 4px;font-size:12px}
-.vc-tip a{color:var(--o);font-weight:700;font-size:12px}
+.vc-tip a{color:var(--o);font-weight:700;font-size:12px;display:inline-block;padding:4px 0}
 .vc-modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;z-index:50;padding:16px}
 .vc-modal-card{width:min(420px,100%);border:1px solid var(--ln);background:var(--bg);padding:18px}
 .vc-modal-card label{display:block;font-size:12px;margin:12px 0 4px}

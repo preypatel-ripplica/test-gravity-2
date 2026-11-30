@@ -706,7 +706,7 @@ export const api = {
         language: language || 'english',
       },
     }),
-  refinePiece: (token, clientId, { script, section, userPrompt, videoType, format, cluster, line } = {}) =>
+  refinePiece: (token, clientId, { script, section, userPrompt, videoType, format, cluster, line, language } = {}) =>
     apiFetch('/client.piece.refine', {
       token,
       body: {
@@ -718,6 +718,7 @@ export const api = {
         format,
         cluster,
         line,
+        language: language || 'english',
       },
     }),
   refineContentScript: (token, clientId, { itemId, userPrompt } = {}) =>
@@ -957,6 +958,11 @@ export const api = {
         use_sample,
         ...(video_url ? { video_url } : {}),
       },
+    }),
+  randomContentSampleReel: (token, clientId) =>
+    apiFetch('/client.content.sample-reel.random', {
+      token,
+      body: { client_id: clientId },
     }),
   selectSocialPost: (token, clientId, postId) =>
     apiFetch('/social.post.select', {
