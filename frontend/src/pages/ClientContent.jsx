@@ -821,6 +821,7 @@ export default function ClientContent({ view = 'new' }) {
           format: bag.length,
           cluster: bag.cluster,
           line: bag.suggestion?.line || '',
+          language: bag.sparks.language || 'english',
         })
         syncScript(sectionsFrom(out.script))
         bag.chat.push({ r: 'a', t: `Updated ${bag.focus}.` })

@@ -706,7 +706,7 @@ export const api = {
         language: language || 'english',
       },
     }),
-  refinePiece: (token, clientId, { script, section, userPrompt, videoType, format, cluster, line } = {}) =>
+  refinePiece: (token, clientId, { script, section, userPrompt, videoType, format, cluster, line, language } = {}) =>
     apiFetch('/client.piece.refine', {
       token,
       body: {
@@ -718,6 +718,7 @@ export const api = {
         format,
         cluster,
         line,
+        language: language || 'english',
       },
     }),
   refineContentScript: (token, clientId, { itemId, userPrompt } = {}) =>

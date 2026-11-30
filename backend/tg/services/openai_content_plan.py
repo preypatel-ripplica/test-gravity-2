@@ -642,12 +642,49 @@ def refine_single_script(
     doctor_location: str | None = None,
     specialty: str | None = None,
     client_id: str | None = None,
+    language: str | None = None,
 ) -> dict:
-    """Refine one script with user prompt only — no batch / catalog dump."""
+    """Refine one script with user prompt only — no batch / catalog dump.
+
+    When ``language`` is set (client Content piece refine), it overrides the
+    default Hinglish refine prompt. Internal content-plan refine omits it.
+    """
     system = _load_prompt("content_plan_refine_script.txt")
     fmt = "Short" if (format or "") == "Short" else "Long"
     vtype = (video_type or "").strip()
     tmpl = template_for(vtype, fmt)
+    note = (
+        (
+            "SINGLE SCRIPT REFINE. Rewrite only this script using user_prompt. "
+            "Intro = greeting → name, role → plural invite (समझेंगे), "
+            "not समझाता हूं / clear करता हूं. "
+            "doctor_name and doctor_designation are the creator's name and role. "
+            "No clinic, doctor, patient, or clinical-fact wording. "
+            "CTA: comment, save, follow, or the creator's next step. No phone number. "
+            "No spoken section titles. "
+            "Formal verbs only (कीजिए / देखिए), never कर ले / देख ले. "
+            "Never use em dashes (—) or en dashes (–) in script text."
+        )
+        if _creator_voice()
+        else (
+            "SINGLE SCRIPT REFINE. Rewrite only this script using user_prompt. "
+            "Intro = greeting → name, designation → plural team invite (समझेंगे), "
+            "not समझाता हूं / clear करता हूं. "
+            "No hospital names. "
+            "CTA bias: call / नीचे दिए हुए नंबर / consultation / appointment / evaluation "
+            "with urgency (अभी…). Never insert a phone number. "
+            "No spoken section titles. Soft specialty-treatment bias when fitting. "
+            "Formal verbs only (कीजिए / देखिए), never कर ले / देख ले. "
+            "Never use em dashes (—) or en dashes (–) in script text."
+        )
+    )
+    lang = (language or "").strip()
+    if lang:
+        _key, lang_rule = _piece_spoken_language_rule(lang)
+        note = (
+            f"{note} LANGUAGE OVERRIDE (required): {lang_rule} "
+            "Ignore any Hinglish/Hindi instructions above when they conflict."
+        )
     payload: dict[str, Any] = {
         "user_prompt": (user_prompt or "").strip(),
         "old_script": (script or "").strip(),
@@ -667,32 +704,9 @@ def refine_single_script(
             "topic_text": topic_text or "",
             "title_en": title_en or "",
             "title_hinglish": title_hinglish or "",
+            "language": lang or None,
         },
-        "note": (
-            (
-                "SINGLE SCRIPT REFINE. Rewrite only this script using user_prompt. "
-                "Intro = greeting → name, role → plural invite (समझेंगे), "
-                "not समझाता हूं / clear करता हूं. "
-                "doctor_name and doctor_designation are the creator's name and role. "
-                "No clinic, doctor, patient, or clinical-fact wording. "
-                "CTA: comment, save, follow, or the creator's next step. No phone number. "
-                "No spoken section titles. "
-                "Formal verbs only (कीजिए / देखिए), never कर ले / देख ले. "
-                "Never use em dashes (—) or en dashes (–) in script text."
-            )
-            if _creator_voice()
-            else (
-                "SINGLE SCRIPT REFINE. Rewrite only this script using user_prompt. "
-                "Intro = greeting → name, designation → plural team invite (समझेंगे), "
-                "not समझाता हूं / clear करता हूं. "
-                "No hospital names. "
-                "CTA bias: call / नीचे दिए हुए नंबर / consultation / appointment / evaluation "
-                "with urgency (अभी…). Never insert a phone number. "
-                "No spoken section titles. Soft specialty-treatment bias when fitting. "
-                "Formal verbs only (कीजिए / देखिए), never कर ले / देख ले. "
-                "Never use em dashes (—) or en dashes (–) in script text."
-            )
-        ),
+        "note": note,
     }
     if not payload["user_prompt"]:
         raise ValueError("user_prompt is required to refine a script.")
@@ -1015,6 +1029,41 @@ def suggest_piece(
     return {"suggestions": ideas}
 
 
+def _piece_spoken_language_rule(language: str) -> tuple[str, str]:
+    """Language rules for client Content (/client.piece.*) only — not content-plan batch."""
+    lang = (language or "english").strip().lower() or "english"
+    rules = {
+        "english": (
+            "english",
+            "Write the FULL spoken script in clear natural English only. "
+            "Do NOT use Hindi, Devanagari, Hinglish, or Hindi verb forms. "
+            "Greetings and CTAs must be English (e.g. Hi / Thanks / Follow for more).",
+        ),
+        "hinglish": (
+            "hinglish",
+            "Write the FULL spoken script in Hinglish: everyday Hindi (Devanagari) "
+            "mixed with English terms in Latin letters.",
+        ),
+        "hindi": (
+            "hindi",
+            "Write the FULL spoken script in Hindi using Devanagari script.",
+        ),
+    }
+    if lang in rules:
+        return rules[lang]
+    return lang, f"Write the FULL spoken script in {lang}."
+
+
+PIECE_SCRIPT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "script": {"type": "string"},
+    },
+    "required": ["script"],
+}
+
+
 def script_one_piece(
     *,
     doctor_name: str,
@@ -1032,55 +1081,85 @@ def script_one_piece(
     language: str = "",
     client_id: str | None = None,
 ) -> str:
-    """One spoken script via the content-plan script generator. Does not save a plan."""
-    from uuid import uuid4
+    """
+    One spoken script for Plug client Content wizard.
 
+    Language-aware and separate from internal content-plan generate_scripts_batch
+    (which stays Hinglish for staff weekly plans).
+    """
     from backend.tg.services.content_formats import normalize_video_type
 
-    item_id = str(uuid4())
     short = (fmt or "Short").strip() == "Short"
     resolved_type = normalize_video_type(video_type, "Short" if short else "Long")
+    tmpl = template_for(resolved_type, "Short" if short else "Long")
+    lang_key, lang_rule = _piece_spoken_language_rule(language or "english")
+
     structure_note = (
-        "STRUCTURE (required labels, not spoken aloud): "
-        "[0-8s] HOOK then [8-20s] INTRODUCTION then [20-40s] EXPLANATION then [40-60s] CTA. "
+        "STRUCTURE (required labels on their own lines, not spoken aloud): "
+        "[0-8s] HOOK\n[8-20s] INTRODUCTION\n[20-40s] EXPLANATION\n[40-60s] CTA\n"
         "Never label sections Opening, Middle, or Close. "
         "HOOK = scroll-stop first lines. INTRODUCTION = greeting + identity + topic invite. "
         "EXPLANATION = the teaching. CTA = one clear next step."
         if short
         else (
-            "STRUCTURE: use timed labels from the template (HOOK / INTRODUCTION / EXPLANATION / CTA style). "
+            "STRUCTURE: use timed labels from the template (HOOK / INTRODUCTION / EXPLANATION / CTA). "
             "Never label sections Opening, Middle, or Close."
         )
     )
-    lang = (language or "").strip()
-    lang_note = f" Write the spoken script in {lang}." if lang else ""
-    rows = generate_scripts_batch(
-        items=[
-            {
-                "id": item_id,
-                "topic_text": cluster,
-                "format": "Short" if short else "Long",
-                "video_type": resolved_type,
-                "title_en": line,
-                "title_hinglish": line,
-                "working_title": line,
-                "reasoning": (
-                    f"Opening style: {opening}. Cover: {' '.join(points)}. "
-                    f"{structure_note}{lang_note}"
-                ),
-            }
-        ],
-        doctor_name=doctor_name,
-        doctor_designation=doctor_designation,
-        doctor_location=doctor_location,
-        specialty=specialty,
-        description=description,
-        client_id=client_id,
-        examples=examples or [],
+
+    creator = _creator_voice()
+    voice_note = (
+        "Speaker is a creator/brand, not a clinic. "
+        "No clinic, doctor, patient, appointment, or phone-number wording. "
+        "CTA: comment, save, follow, or the creator's next step."
+        if creator
+        else (
+            "Speaker may be a professional. Keep a respectful tone. "
+            "Do not invent a hospital name or insert a phone number."
+        )
     )
-    match = next((row for row in rows if (row.get("id") or "") == item_id), rows[0] if rows else None)
-    script = (match or {}).get("script") or ""
-    script = script.replace("\u2014", ". ").replace("\u2013", ", ").strip()
+
+    system = (
+        "You write one short-form spoken video script for a client Content workspace. "
+        f"LANGUAGE (required, override any other habit): {lang_rule} "
+        f"{structure_note} "
+        f"{voice_note} "
+        "Never speak section titles as dialogue. "
+        "Never use em dashes or en dashes. "
+        "Return only the script text with the required section labels."
+    )
+
+    refs = [str(s).strip() for s in (examples or []) if s is not None and str(s).strip()]
+    payload: dict[str, Any] = {
+        "account_name": doctor_name,
+        "role": doctor_designation,
+        "location": doctor_location or "",
+        "niche": specialty or "",
+        "description": description or "",
+        "language": lang_key,
+        "cluster": cluster,
+        "video_type": resolved_type,
+        "format": "Short" if short else "Long",
+        "opening_style": opening or "",
+        "main_line": line,
+        "cover_points": [str(p).strip() for p in (points or []) if str(p).strip()],
+        "timing_map": tmpl.get("timing_map") or tmpl.get("core_formula") or "",
+        "reference_scripts": refs[:2],
+    }
+    messages = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+    ]
+    parsed = _call_openai(
+        messages=messages,
+        schema=PIECE_SCRIPT_SCHEMA,
+        schema_name="piece_script",
+        effort="medium",
+        stage="piece_script",
+        metadata={"client_id": client_id, "language": lang_key},
+        timeout=180.0,
+    )
+    script = str(parsed.get("script") or "").replace("\u2014", ". ").replace("\u2013", ", ").strip()
     if not script:
         raise ValueError("The script generator returned an empty script.")
     return script
