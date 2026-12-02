@@ -7,6 +7,7 @@ import os
 
 from backend.bot.call_review_service import drain_call_reviews
 from backend.bot.database import bot_mongo_configured, init_db
+from backend.bot.sales_call_forwarding import drain_sales_call_deliveries
 from backend.bot.disposition_service import sync_all_dispositions
 from backend.bot.services import (
     drain_broadcasts,
@@ -54,6 +55,15 @@ async def _broadcast_worker_loop():
             print(f"BROADCAST WORKER LOOP ERROR: {error}", flush=True)
 
 
+async def _sales_call_delivery_loop():
+    while True:
+        try:
+            await asyncio.to_thread(drain_sales_call_deliveries)
+        except Exception as error:
+            print(f"SALES CALL FORWARD WORKER ERROR: {type(error).__name__}", flush=True)
+        await asyncio.sleep(5)
+
+
 async def _call_review_loop():
     while True:
         await asyncio.sleep(CALL_REVIEW_TICK_SECONDS)
@@ -79,6 +89,7 @@ async def _bot_supervisor() -> None:
         asyncio.create_task(_inactivity_sweep_loop(), name="bot-inactivity"),
         asyncio.create_task(_broadcast_worker_loop(), name="bot-broadcast"),
         asyncio.create_task(_call_review_loop(), name="bot-call-review"),
+        asyncio.create_task(_sales_call_delivery_loop(), name="bot-sales-call-delivery"),
     ]
     try:
         await asyncio.gather(*workers)
