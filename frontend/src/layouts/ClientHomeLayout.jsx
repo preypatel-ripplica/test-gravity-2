@@ -6,7 +6,7 @@ import { NavItem, NavSection } from '../components/NavSection'
 import { hasStaticDeliverable, hasVideoDeliverable } from '../components/tracker/trackerUtils'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
-import { DOMAINS, hasDomainAccess, hasTrackerAccess } from '../utils/access'
+import { DOMAINS, hasDomainAccess, hasTrackerAccess, isSimplifiedWorkspaceUser } from '../utils/access'
 
 export default function ClientHomeLayout() {
   const { clientId } = useParams()
@@ -54,6 +54,7 @@ export default function ClientHomeLayout() {
 
   const base = `/clients/${clientId}`
   const isClientUser = user?.type === 'client'
+  const simplified = isSimplifiedWorkspaceUser(user)
   const showVideos =
     hasDomainAccess(client, DOMAINS.VIDEOS) &&
     (isClientUser || hasVideoDeliverable(client?.tracker_deliverables))
@@ -62,7 +63,8 @@ export default function ClientHomeLayout() {
     (isClientUser || hasStaticDeliverable(client?.tracker_deliverables))
   const showWebsite = !isClientUser && hasDomainAccess(client, DOMAINS.WEBSITE)
   const showGbp = !isClientUser
-  const showTracker = hasTrackerAccess(client)
+  const showTracker = !simplified && hasTrackerAccess(client)
+  const showWhatsApp = !isClientUser && !simplified
 
   return (
     <div className="dashboard">
@@ -119,11 +121,11 @@ export default function ClientHomeLayout() {
                 Google Business
               </NavItem>
             ) : null}
-            {isClientUser ? null : (
+            {showWhatsApp ? (
               <NavItem to="/bot" icon={<i className="fa-brands fa-whatsapp" />}>
                 WhatsApp
               </NavItem>
-            )}
+            ) : null}
           </NavSection>
         </nav>
 
