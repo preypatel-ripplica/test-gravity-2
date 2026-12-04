@@ -6,6 +6,13 @@ export const DOMAINS = {
   WHATSAPPBOT: 'whatsappbot',
 }
 
+/** Google reviewer demo login — hide Tracker + WhatsApp in the client workspace only. */
+const SIMPLIFIED_WORKSPACE_EMAILS = new Set(['akshay@plugai.com'])
+
+export function isSimplifiedWorkspaceUser(user) {
+  return SIMPLIFIED_WORKSPACE_EMAILS.has(String(user?.email || '').toLowerCase())
+}
+
 /** Domains that unlock the weekly tracker (and which card types they own). */
 export const TRACKER_DOMAINS = [DOMAINS.VIDEOS, DOMAINS.SOCIALMEDIA, DOMAINS.WEBSITE]
 

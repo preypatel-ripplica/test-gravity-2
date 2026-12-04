@@ -2,13 +2,14 @@ import { Link, useParams } from 'react-router-dom'
 import Breadcrumbs from '../components/Breadcrumbs'
 import { hasStaticDeliverable, hasVideoDeliverable } from '../components/tracker/trackerUtils'
 import { useAuth } from '../context/AuthContext'
-import { DOMAINS, hasDomainAccess, hasTrackerAccess } from '../utils/access'
+import { DOMAINS, hasDomainAccess, hasTrackerAccess, isSimplifiedWorkspaceUser } from '../utils/access'
 
 export default function ClientHub() {
   const { clientId } = useParams()
   const { user } = useAuth()
   const client = (user?.clients || []).find((c) => c.id === clientId)
   const isClientUser = user?.type === 'client'
+  const simplified = isSimplifiedWorkspaceUser(user)
   // Staff still gate Videos/Statics on deliverables. Self-serve clients only need domain access
   // (signup used to create empty deliverables, which hid both workspaces).
   const showVideos =
@@ -19,7 +20,8 @@ export default function ClientHub() {
     (isClientUser || hasStaticDeliverable(client?.tracker_deliverables))
   const showWebsite = !isClientUser && hasDomainAccess(client, DOMAINS.WEBSITE)
   const showGbp = !isClientUser
-  const showTracker = hasTrackerAccess(client)
+  const showTracker = !simplified && hasTrackerAccess(client)
+  const showWhatsApp = !isClientUser && !simplified
 
   return (
     <>
@@ -115,7 +117,7 @@ export default function ClientHub() {
         </Link>
         ) : null}
 
-        {isClientUser ? null : (
+        {showWhatsApp ? (
           <Link to="/bot" className="workspace-card card">
             <div className="workspace-card-icon whatsapp">
               <i className="fa-brands fa-whatsapp" />
@@ -126,7 +128,7 @@ export default function ClientHub() {
             </div>
             <span className="btn btn-primary btn-sm">Open WhatsApp</span>
           </Link>
-        )}
+        ) : null}
       </div>
     </>
   )
