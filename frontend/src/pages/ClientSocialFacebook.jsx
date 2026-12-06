@@ -277,18 +277,17 @@ export default function ClientSocialFacebook() {
                 </p>
               )}
               
-              <div className="form-actions" style={{marginTop: '1rem'}}>
-                {!connected ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={handleConnect}
-                    disabled={connecting || !config?.app_id}
-                  >
-                    <i className={`${connecting ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-facebook'}`} />
-                    Connect Facebook
-                  </button>
-                ) : (
+              <div className="form-actions" style={{marginTop: '1rem', gap: 8, display: 'flex', flexWrap: 'wrap'}}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleConnect}
+                  disabled={connecting || !config?.app_id}
+                >
+                  <i className={`${connecting ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-facebook'}`} />
+                  {connected ? 'Reconnect Facebook' : 'Connect Facebook'}
+                </button>
+                {connected ? (
                   <button
                     type="button"
                     className="btn btn-danger"
@@ -297,7 +296,7 @@ export default function ClientSocialFacebook() {
                     <i className="fa-solid fa-plug-circle-xmark" />
                     Disconnect Facebook
                   </button>
-                )}
+                ) : null}
               </div>
             </div>
           </section>
