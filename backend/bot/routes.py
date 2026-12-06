@@ -7,6 +7,7 @@ from backend.bot.services import (
     list_calls_service, call_recording_url,
 )
 import traceback
+from backend.bot.sales_call_forwarding import queue_sales_call, replay_recent_sales_calls
 
 from fastapi import APIRouter, Request, Query, Depends, HTTPException, UploadFile, File, BackgroundTasks, Header
 from fastapi.responses import (
@@ -962,8 +963,8 @@ def dev_send_whatsapp_list(
 async def fasterq_webhook(request: Request, background: BackgroundTasks,
                           authorization: str | None = Header(default=None)):
     """FasterQ call webhook (call ended / recording ready). Authenticated by the
-    API key FasterQ sends in `Authorization`. Always 2xx once authenticated so
-    FasterQ never retry-loops; the recording copy runs after the response."""
+    API key FasterQ sends in `Authorization`. Queue CRM delivery before ack;
+    recording copy and recent-call replay run after the response."""
     verify_fasterq_secret(authorization)
     try:
         payload = await request.json()
@@ -974,6 +975,13 @@ async def fasterq_webhook(request: Request, background: BackgroundTasks,
     except Exception as error:
         traceback.print_exc()
         return {"ok": False, "reason": str(error)}
+    try:
+        delivery_id = queue_sales_call(result, payload)
+    except Exception:
+        traceback.print_exc()
+        raise HTTPException(status_code=503, detail="Call saved; CRM delivery could not be queued. Retry this webhook.")
+    if delivery_id:
+        background.add_task(replay_recent_sales_calls)
     if result.get("download"):
         background.add_task(fetch_call_recording, result["call_id"])
     return {"ok": True, **{k: v for k, v in result.items() if k != "download"}}

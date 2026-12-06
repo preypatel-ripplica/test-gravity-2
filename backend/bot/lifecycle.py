@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from backend.bot.sales_call_forwarding import drain_sales_call_deliveries
 
 from backend.bot.call_review_service import drain_call_reviews
 from backend.bot.database import bot_mongo_configured, init_db
@@ -63,6 +64,15 @@ async def _call_review_loop():
             print(f"CALL REVIEW LOOP ERROR: {error}", flush=True)
 
 
+async def _sales_call_delivery_loop():
+    while True:
+        try:
+            await asyncio.to_thread(drain_sales_call_deliveries)
+        except Exception as error:
+            print(f"SALES CALL DELIVERY LOOP ERROR: {error}", flush=True)
+        await asyncio.sleep(5)
+
+
 async def _bot_supervisor() -> None:
     """Ping/indexes off the critical path so Cloud Run can bind PORT first."""
     try:
@@ -79,6 +89,7 @@ async def _bot_supervisor() -> None:
         asyncio.create_task(_inactivity_sweep_loop(), name="bot-inactivity"),
         asyncio.create_task(_broadcast_worker_loop(), name="bot-broadcast"),
         asyncio.create_task(_call_review_loop(), name="bot-call-review"),
+        asyncio.create_task(_sales_call_delivery_loop(), name="bot-sales-call-delivery"),
     ]
     try:
         await asyncio.gather(*workers)

@@ -181,6 +181,8 @@ def init_db():
     calls_collection.create_index([("client_id", 1), ("contact_phone", 1)])
     calls_collection.create_index("conversation_id")
     calls_collection.create_index("recording_status")
+    db["sales_call_deliveries"].create_index([("status", 1), ("next_attempt_at", 1)])
+    db["sales_call_deliveries"].create_index([("call_id", 1), ("created_at", 1)])
 
     # AI call review. One doc per patient per clinic; the unique index is what
     # makes the enqueue upsert race-safe (a Mongo upsert is not atomic against a

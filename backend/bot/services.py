@@ -7315,18 +7315,22 @@ def ingest_fasterq_call(payload: dict[str, Any]) -> dict[str, Any]:
         id=f"call:{short_id()}", provider="fasterq", provider_call_id=call_id, contact_phone=phone, direction=direction,
     )
     call.contact_phone = phone or call.contact_phone
-    call.direction = direction
+    if payload.get("direction"):
+        call.direction = direction
     call.agent_name = (str(payload.get("agentName") or "").strip() or call.agent_name)
     call.agent_email = (str(payload.get("agentEmail") or "").strip() or call.agent_email)
     call.agent_phone = (normalise_indian_phone(payload.get("agentPhone")) or call.agent_phone)
     call.started_at = _parse_iso(payload.get("startTime")) or call.started_at or now_utc()
     try:
-        call.duration_seconds = int(float(payload.get("duration") or 0))
+        if "duration" in payload:
+            call.duration_seconds = int(float(payload.get("duration") or 0))
     except (TypeError, ValueError):
         pass
-    call.answered = bool(payload.get("answered"))
-    call.source = source
-    call.raw = payload
+    if "answered" in payload:
+        call.answered = bool(payload.get("answered"))
+    if "source" in payload:
+        call.source = source
+    call.raw = {**call.raw, **payload}
 
     total_applied_before = call.call_total_applied
     _link_call(call)
