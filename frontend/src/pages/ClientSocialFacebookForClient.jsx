@@ -152,7 +152,7 @@ export default function ClientSocialFacebook() {
             ]}
           />
           <h1>Facebook</h1>
-          <p>Connect the Facebook Page Plug uses to publish and read engagement.</p>
+          <p>Connect the Facebook Page Plug uses to publish.</p>
         </div>
         <div className="connection-status-pill">
           <span className={`status-dot ${connected && selectedPageId ? 'connected' : 'disconnected'}`} />
@@ -231,23 +231,22 @@ export default function ClientSocialFacebook() {
                 </p>
               )}
 
-              <div className="form-actions" style={{ marginTop: '1rem' }}>
-                {!connected ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={handleConnect}
-                    disabled={connecting || !(config?.app_id && config?.has_app_secret)}
-                  >
-                    <i className={`${connecting ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-facebook'}`} />
-                    Connect Facebook
-                  </button>
-                ) : (
+              <div className="form-actions" style={{ marginTop: '1rem', gap: 8, display: 'flex', flexWrap: 'wrap' }}>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={handleConnect}
+                  disabled={connecting || !(config?.app_id && config?.has_app_secret)}
+                >
+                  <i className={`${connecting ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-facebook'}`} />
+                  {connected ? 'Reconnect Facebook' : 'Connect Facebook'}
+                </button>
+                {connected ? (
                   <button type="button" className="btn btn-danger" onClick={handleDisconnect}>
                     <i className="fa-solid fa-plug-circle-xmark" />
                     Disconnect Facebook
                   </button>
-                )}
+                ) : null}
               </div>
               {config?.uses_platform_app && config?.app_id ? (
                 <p className="profile-section-desc" style={{ marginTop: 12 }}>
