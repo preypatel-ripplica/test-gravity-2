@@ -178,10 +178,53 @@ export default function ClientSocialFacebook() {
                   <div className="connected-account-icon" style={{background: '#1877f2', color: '#fff'}}>
                     <i className="fa-brands fa-facebook-f" />
                   </div>
-                  <div>
+                  <div style={{ flex: 1 }}>
                     <h3>{config.connection.selected_page_name}</h3>
                     <p>Page ID: {config.connection.selected_page_id}</p>
                     <p>Connected via: {config.connection.facebook_username}</p>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ marginTop: '0.75rem' }}
+                      onClick={() => {
+                        loadPages()
+                      }}
+                    >
+                      Change Page
+                    </button>
+                    {pagesLoading ? <p style={{ marginTop: 8 }}>Loading pages…</p> : null}
+                    {!pagesLoading && pages.length > 0 ? (
+                      <div className="pages-list" style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                        {pages.map((page) => (
+                          <div
+                            key={page.id}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              background: 'var(--bg-tertiary)',
+                              padding: '0.5rem 1rem',
+                              borderRadius: '4px',
+                            }}
+                          >
+                            <span>
+                              {page.name}
+                              <span className="mut" style={{ marginLeft: 8 }}>
+                                {page.id}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              onClick={() => handleSelectPage(page)}
+                              disabled={selectingPage || page.id === selectedPageId}
+                            >
+                              {page.id === selectedPageId ? 'Selected' : 'Select'}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               ) : connected && !selectedPageId ? (
@@ -191,7 +234,7 @@ export default function ClientSocialFacebook() {
                   </div>
                   <div style={{flex: 1}}>
                     <h3>Connected as {config.connection.facebook_username}</h3>
-                    <p>Please select a Facebook Page below to enable posting.</p>
+                    <p>Select a Facebook Page below to enable posting.</p>
                     
                     {pagesLoading ? (
                       <p>Loading pages...</p>
@@ -199,7 +242,12 @@ export default function ClientSocialFacebook() {
                       <div className="pages-list" style={{marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem'}}>
                         {pages.map(page => (
                           <div key={page.id} style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-tertiary)', padding: '0.5rem 1rem', borderRadius: '4px'}}>
-                            <span>{page.name}</span>
+                            <span>
+                              {page.name}
+                              <span className="mut" style={{ marginLeft: 8 }}>
+                                {page.id}
+                              </span>
+                            </span>
                             <button 
                               type="button" 
                               className="btn btn-primary btn-sm"
@@ -212,7 +260,7 @@ export default function ClientSocialFacebook() {
                         ))}
                       </div>
                     ) : (
-                      <p style={{color: 'var(--error-text)', marginTop: '0.5rem'}}>No pages found for this user.</p>
+                      <p style={{color: 'var(--error-text)', marginTop: '0.5rem'}}>No pages found. Reconnect Facebook and share the Page in the Meta dialog.</p>
                     )}
                     
                     <button 

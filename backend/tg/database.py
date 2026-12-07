@@ -2159,13 +2159,20 @@ def get_facebook_connection(client_id: str) -> dict | None:
     stored = doc.get("access_token_encrypted")
     page_token = meta.get("page_access_token")
     user_token = meta.get("user_access_token")
+    facebook_user_id = meta.get("facebook_user_id")
+    # Never fall back selected_page_id to external_account_id: after OAuth we store the
+    # Facebook user/system-user id there, which is not a Page and breaks publish (Graph #100/33).
+    selected_page_id = meta.get("selected_page_id")
+    if selected_page_id and facebook_user_id and str(selected_page_id) == str(facebook_user_id):
+        selected_page_id = None
+    selected_page_name = meta.get("selected_page_name") if selected_page_id else None
     row: dict[str, Any] = {
         "client_id": client_id,
         "access_token": user_token or (stored if not page_token else None),
-        "page_access_token": page_token,
-        "facebook_user_id": meta.get("facebook_user_id"),
-        "selected_page_id": meta.get("selected_page_id") or doc.get("external_account_id"),
-        "selected_page_name": meta.get("selected_page_name") or doc.get("external_account_name"),
+        "page_access_token": page_token if selected_page_id else None,
+        "facebook_user_id": facebook_user_id,
+        "selected_page_id": selected_page_id,
+        "selected_page_name": selected_page_name,
     }
     row.update(meta.get("tg_extra") or {})
     return row
@@ -2174,21 +2181,28 @@ def get_facebook_connection(client_id: str) -> dict | None:
 def save_facebook_connection(client_id: str, payload: dict) -> dict:
     row = {"client_id": client_id, **payload}
     extra = {k: v for k, v in row.items() if k not in _FB_MAPPED}
+    selected_page_id = row.get("selected_page_id") or None
+    facebook_user_id = row.get("facebook_user_id")
+    if selected_page_id and facebook_user_id and str(selected_page_id) == str(facebook_user_id):
+        selected_page_id = None
+    selected_page_name = row.get("selected_page_name") if selected_page_id else None
+    page_access_token = row.get("page_access_token") if selected_page_id else None
     _secret_upsert(
         client_id,
         "facebook",
         SecretKind.OAUTH,
         {
-            "access_token_encrypted": row.get("page_access_token") or row.get("access_token"),
-            "external_account_id": row.get("selected_page_id") or row.get("facebook_user_id"),
-            "external_account_name": row.get("selected_page_name"),
-            "label": str(row.get("selected_page_name") or "Facebook"),
+            # Prefer Page token when a Page is selected; otherwise keep the user/system token.
+            "access_token_encrypted": page_access_token or row.get("access_token"),
+            "external_account_id": selected_page_id or facebook_user_id,
+            "external_account_name": selected_page_name or row.get("facebook_username"),
+            "label": str(selected_page_name or row.get("facebook_username") or "Facebook"),
             "metadata": {
-                "facebook_user_id": row.get("facebook_user_id"),
+                "facebook_user_id": facebook_user_id,
                 "user_access_token": row.get("access_token"),
-                "page_access_token": row.get("page_access_token"),
-                "selected_page_id": row.get("selected_page_id"),
-                "selected_page_name": row.get("selected_page_name"),
+                "page_access_token": page_access_token,
+                "selected_page_id": selected_page_id,
+                "selected_page_name": selected_page_name,
                 "tg_extra": extra,
             },
         },

@@ -16,6 +16,7 @@ import VerifyEmailPage from './pages/VerifyEmailPage'
 import SetupPage from './pages/SetupPage'
 import DataDeletionPage from './pages/DataDeletionPage'
 import { PrivacyPage, TermsPage } from './pages/LegalPage'
+import PublicSharedVideo from './pages/PublicSharedVideo'
 import AppShell from './layouts/AppShell'
 import ChannelLayout from './layouts/ChannelLayout'
 import ClientHomeLayout from './layouts/ClientHomeLayout'
@@ -318,6 +319,7 @@ export default function App() {
         <Route path="/privacy" element={<PrivacyPage />} />
         <Route path="/terms" element={<TermsPage />} />
         <Route path="/data-deletion" element={<DataDeletionPage />} />
+        <Route path="/share/v/:token" element={<PublicSharedVideo />} />
         <Route
           path="/setup"
           element={

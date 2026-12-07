@@ -106,8 +106,8 @@ export async function apiFetch(path, { token, body, form, formData, timeoutMs } 
   return response.json()
 }
 
-/** POST that streams newline JSON: {event:stage} lines, then {event:done,result}. */
-export async function apiFetchProgress(path, { token, body, onStage } = {}) {
+/** POST that streams newline JSON: {event:stage|progress} lines, then {event:done,result}. */
+export async function apiFetchProgress(path, { token, body, onStage, onProgress } = {}) {
   const headers = { 'Content-Type': 'application/json' }
   if (token) headers.Authorization = `Bearer ${token}`
   let response
@@ -130,6 +130,16 @@ export async function apiFetchProgress(path, { token, body, onStage } = {}) {
   const decoder = new TextDecoder()
   let buf = ''
   let result = null
+
+  function handleEvent(event) {
+    if (event.event === 'stage' && event.stage) onStage?.(event.stage)
+    if (event.event === 'progress' && Number.isFinite(Number(event.percent))) {
+      onProgress?.(Math.max(0, Math.min(100, Math.round(Number(event.percent)))))
+    }
+    if (event.event === 'done') result = event.result
+    if (event.event === 'error') throw new Error(event.detail || JSON.stringify(event) || 'Publish failed')
+  }
+
   while (true) {
     const { done, value } = await reader.read()
     if (done) break
@@ -146,9 +156,7 @@ export async function apiFetchProgress(path, { token, body, onStage } = {}) {
       } catch (err) {
         throw new Error(`Publish stream was not JSON on ${path}: ${err.message}. Line: ${line.slice(0, 500)}`)
       }
-      if (event.event === 'stage' && event.stage) onStage?.(event.stage)
-      if (event.event === 'done') result = event.result
-      if (event.event === 'error') throw new Error(event.detail || JSON.stringify(event) || 'Publish failed')
+      handleEvent(event)
     }
   }
   const tail = buf.trim()
@@ -159,9 +167,7 @@ export async function apiFetchProgress(path, { token, body, onStage } = {}) {
     } catch (err) {
       throw new Error(`Publish stream was not JSON on ${path}: ${err.message}. Line: ${tail.slice(0, 500)}`)
     }
-    if (event.event === 'stage' && event.stage) onStage?.(event.stage)
-    if (event.event === 'done') result = event.result
-    if (event.event === 'error') throw new Error(event.detail || JSON.stringify(event) || 'Publish failed')
+    handleEvent(event)
   }
   if (!result) throw new Error('Publish ended before it finished')
   return result
@@ -1278,6 +1284,38 @@ export const api = {
         month: fields.month,
         week: fields.week,
         card_id: fields.cardId,
+      },
+    }),
+  ingestTrackerDriveVideo: (token, fields) =>
+    apiFetch('/weekly.tracker.video.ingest_drive', {
+      token,
+      body: {
+        client_id: fields.clientId,
+        year: fields.year,
+        month: fields.month,
+        week: fields.week,
+        card_id: fields.cardId,
+        drive_url: fields.driveUrl,
+      },
+    }),
+  getPublicSharedVideo: (shareToken) =>
+    fetch(url(`/share/video/${encodeURIComponent(shareToken)}`)).then(async (response) => {
+      if (!response.ok) throw new Error(await parseError(response))
+      const text = await response.text()
+      try {
+        return JSON.parse(text)
+      } catch {
+        throw new Error(
+          'Share API returned HTML instead of JSON. Restart the Vite dev server so /share proxies to the API.',
+        )
+      }
+    }),
+  addPublicSharedVideoComment: (shareToken, fields) =>
+    apiFetch(`/share/video/${encodeURIComponent(shareToken)}/comment`, {
+      body: {
+        text: fields.text,
+        timestamp_seconds: fields.timestampSeconds || 0,
+        author_name: fields.authorName || '',
       },
     }),
   clientVideoDecision: (token, fields) =>

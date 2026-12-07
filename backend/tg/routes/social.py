@@ -1218,6 +1218,41 @@ async def facebook_callback(
             me_resp.raise_for_status()
             me_data = me_resp.json()
 
+            # Resolve a real Page + Page token. Login for Business shares assets in Meta's
+            # dialog; Plug must still pick a Page access token from /me/accounts.
+            selected_page_id = None
+            selected_page_name = None
+            page_access_token = None
+            pages_resp = await client.get(
+                "https://graph.facebook.com/v18.0/me/accounts",
+                params={
+                    "access_token": access_token,
+                    "fields": "id,name,access_token,tasks",
+                },
+            )
+            if pages_resp.is_success:
+                pages = (pages_resp.json() or {}).get("data") or []
+                chosen = None
+                for page in pages:
+                    tasks = page.get("tasks") or []
+                    if not page.get("id") or not page.get("access_token"):
+                        continue
+                    if not tasks or "CREATE_CONTENT" in tasks or "MANAGE" in tasks:
+                        chosen = page
+                        if "CREATE_CONTENT" in tasks:
+                            break
+                if chosen is None and pages:
+                    chosen = next((p for p in pages if p.get("id") and p.get("access_token")), None)
+                if chosen:
+                    selected_page_id = str(chosen.get("id") or "") or None
+                    selected_page_name = chosen.get("name")
+                    page_access_token = chosen.get("access_token")
+                    # Refuse to treat the Facebook user/system-user id as a Page.
+                    if selected_page_id and selected_page_id == str(me_data.get("id") or ""):
+                        selected_page_id = None
+                        selected_page_name = None
+                        page_access_token = None
+
         now = datetime.now(timezone.utc)
         expires_in = int(long_data.get("expires_in") or 5184000)
         expires_at = (now + timedelta(seconds=expires_in)).isoformat()
@@ -1228,8 +1263,9 @@ async def facebook_callback(
                 "username": username,
                 "facebook_user_id": me_data.get("id"),
                 "facebook_username": me_data.get("name"),
-                "selected_page_id": None,
-                "selected_page_name": None,
+                "selected_page_id": selected_page_id,
+                "selected_page_name": selected_page_name,
+                "page_access_token": page_access_token,
                 "access_token": access_token,
                 "token_type": "bearer",
                 "token_issued_at": now.isoformat(),
@@ -1268,11 +1304,23 @@ async def facebook_pages_get(
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.get(
                 "https://graph.facebook.com/v18.0/me/accounts",
-                params={"access_token": access_token},
+                params={
+                    "access_token": access_token,
+                    "fields": "id,name,access_token,tasks",
+                },
             )
             resp.raise_for_status()
             data = resp.json()
             pages = data.get("data", [])
+            user_id = str(connection.get("facebook_user_id") or "")
+            # Drop rows that are not usable Pages (no page token, or id == user id).
+            pages = [
+                p
+                for p in pages
+                if p.get("id")
+                and p.get("access_token")
+                and str(p.get("id")) != user_id
+            ]
             return {"pages": pages}
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=500, detail=f"Failed to fetch Facebook pages: {exc}")
@@ -1287,10 +1335,16 @@ def facebook_page_select(
     connection = get_facebook_connection(body.client_id) or {}
     if not connection.get("access_token"):
         raise HTTPException(status_code=400, detail="Facebook not connected")
+    page_id = str(body.page_id or "").strip()
+    page_token = str(body.page_access_token or "").strip()
+    if not page_id or not page_token:
+        raise HTTPException(status_code=400, detail="Choose a Facebook Page that includes a Page access token.")
+    if connection.get("facebook_user_id") and page_id == str(connection.get("facebook_user_id")):
+        raise HTTPException(status_code=400, detail="That ID is not a Facebook Page. Refresh Pages and select the Page again.")
 
-    connection["selected_page_id"] = body.page_id
+    connection["selected_page_id"] = page_id
     connection["selected_page_name"] = body.page_name
-    connection["page_access_token"] = body.page_access_token
+    connection["page_access_token"] = page_token
     save_facebook_connection(body.client_id, connection)
 
     return _facebook_config_response(body.client_id)
@@ -1966,10 +2020,15 @@ async def social_post_publish(
                 )
 
         if "facebook" in body.targets:
-            fb_conn = get_facebook_connection(body.client_id)
-            fb_access_token = fb_conn["page_access_token"]
-            page_id = fb_conn["selected_page_id"]
-            
+            fb_conn = get_facebook_connection(body.client_id) or {}
+            fb_access_token = (fb_conn.get("page_access_token") or "").strip()
+            page_id = (fb_conn.get("selected_page_id") or "").strip()
+            if not page_id or not fb_access_token:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Facebook Page is not fully connected. Reconnect Facebook and select a Page.",
+                )
+
             fb_resp = await http_client.post(
                 f"https://graph.facebook.com/v18.0/{page_id}/photos",
                 data={
@@ -1980,7 +2039,20 @@ async def social_post_publish(
                 },
             )
             if not fb_resp.is_success:
-                raise HTTPException(status_code=502, detail=f"Facebook publish failed: {fb_resp.text[:500]}")
+                err_body = (fb_resp.text or "")[:500]
+                print(f"[facebook] publish failed page={page_id}: {err_body}", flush=True)
+                if "error_subcode\":33" in err_body or "missing permissions" in err_body.lower():
+                    raise HTTPException(
+                        status_code=502,
+                        detail=(
+                            "Facebook could not publish to this Page (missing permission or Page access). "
+                            "Disconnect and reconnect Facebook, select the Page again, then retry."
+                        ),
+                    )
+                raise HTTPException(
+                    status_code=502,
+                    detail="Facebook publish failed. Reconnect the Page in Connections and try again.",
+                )
             fb_post_id = fb_resp.json().get("id")
             if fb_post_id:
                 permalink_resp = await http_client.get(

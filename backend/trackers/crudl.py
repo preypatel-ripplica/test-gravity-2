@@ -33,6 +33,15 @@ from backend.main.db import (
     projects_col,
     weekly_trackers_col,
 )
+from backend.trackers.video_share import (
+    ensure_share_link,
+    get_share_by_token,
+    load_share_card,
+    mark_card_public_share,
+    playable_video_url,
+    public_share_url,
+    sync_share_video_url,
+)
 from backend.main.main_crudl import find_project, project_list
 from backend.main.models import Domain
 from backend.trackers.editors import VIDEO_TYPES
@@ -1229,6 +1238,22 @@ class VideoShareBody(BaseModel):
     card_id: str
 
 
+class DriveIngestBody(BaseModel):
+    client_id: Optional[str] = None
+    project_id: Optional[str] = None
+    year: int
+    month: int
+    week: int
+    card_id: str
+    drive_url: str = ""
+
+
+class PublicShareCommentBody(BaseModel):
+    text: str = ""
+    timestamp_seconds: float = 0
+    author_name: str = ""
+
+
 class ClientVideoDecisionBody(BaseModel):
     client_id: Optional[str] = None
     project_id: Optional[str] = None
@@ -1897,7 +1922,19 @@ async def weekly_tracker_file_upload(
     elif target == "video_url":
         assets = dict(card.get("assets") or {})
         assets["video_url"] = public_url
+        assets["video_transfer_status"] = "ready"
         card["assets"] = assets
+        link = ensure_share_link(
+            project_id=client_id,
+            year=year,
+            month=month,
+            week=week,
+            card_id=str(card.get("id")),
+            title=str(card.get("title") or ""),
+            video_url=public_url,
+            created_by=actor,
+        )
+        mark_card_public_share(card, link)
         changed = True
     elif target == "audio_url":
         assets = dict(card.get("assets") or {})
@@ -1917,6 +1954,11 @@ async def weekly_tracker_file_upload(
         languages,
     )
     response["file"] = record
+    if target == "video_url":
+        token = str((card.get("assets") or {}).get("public_share_token") or "")
+        if token:
+            response["share_url"] = public_share_url(token)
+            response["share_token"] = token
     return response
 
 
@@ -1996,7 +2038,19 @@ def weekly_tracker_file_upload_finish(body: TrackerUploadFinishBody, auth: dict 
     previous = dict(card)
     assets = dict(card.get("assets") or {})
     assets["video_url"] = public_url
+    assets["video_transfer_status"] = "ready"
     card["assets"] = assets
+    link = ensure_share_link(
+        project_id=project_id,
+        year=body.year,
+        month=body.month,
+        week=body.week,
+        card_id=str(card.get("id")),
+        title=str(card.get("title") or ""),
+        video_url=public_url,
+        created_by=actor,
+    )
+    mark_card_public_share(card, link)
     _advance_tracker_stage(card)
     apply_card_history(previous, card, by=actor)
     doc["cards"] = cards
@@ -2013,6 +2067,8 @@ def weekly_tracker_file_upload_finish(body: TrackerUploadFinishBody, auth: dict 
         "content_type": body.content_type or "video/mp4",
         "size": body.size,
     }
+    response["share_url"] = link.get("share_url")
+    response["share_token"] = link.get("token")
     return response
 
 
@@ -2224,6 +2280,198 @@ def _save_review_card(doc, cards, card, previous, actor, languages, auth, projec
     )
 
 
+def _patch_card_assets(
+    *,
+    doc_id: str,
+    card_id: str,
+    asset_updates: dict,
+    actor: str = "",
+    mutate_card=None,
+) -> None:
+    """Persist asset fields on one card without clobbering concurrent edits."""
+    fresh = weekly_trackers_col().find_one({"id": doc_id})
+    if not fresh:
+        return
+    cards = list(fresh.get("cards") or [])
+    for index, row in enumerate(cards):
+        if not isinstance(row, dict) or str(row.get("id")) != str(card_id):
+            continue
+        assets = dict(row.get("assets") or {})
+        assets.update(asset_updates)
+        row["assets"] = assets
+        if mutate_card:
+            mutate_card(row)
+        cards[index] = row
+        break
+    fresh["cards"] = cards
+    fresh["updated_at"] = _now_iso()
+    if actor:
+        fresh["updated_by"] = actor
+    weekly_trackers_col().replace_one({"id": doc_id}, fresh, upsert=True)
+
+
+@router.post("/weekly.tracker.video.ingest_drive")
+@_with_project_stages
+def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depends(current_user)):
+    """Start Drive→GCS in the background and return a public share link immediately."""
+    import threading
+
+    from backend.tg.services.drive_to_gcs import is_drive_url, transfer_drive_url_to_gcs
+
+    project_id = _pid(body)
+    actor, languages, doc, cards, card = _tracker_video_card(
+        auth, project_id, body.year, body.month, body.week, body.card_id
+    )
+    drive_url = str(body.drive_url or "").strip().split()[0]
+    if not drive_url:
+        raise HTTPException(400, "Paste a Google Drive link")
+    if not (is_drive_url(drive_url) or playable_video_url(drive_url)):
+        raise HTTPException(400, "Use a Google Drive or direct video URL")
+
+    assets = dict(card.get("assets") or {})
+    assets["video_source_url"] = drive_url
+    # Clear the previous playable cut so Copy link / public page follow this paste.
+    assets["video_url"] = drive_url
+    assets["video_transfer_status"] = "transferring"
+    assets["video_transfer_percent"] = 0
+    assets["video_transfer_error"] = ""
+    assets["video_transfer_ms"] = 0
+    assets["video_transfer_method"] = ""
+    card["assets"] = assets
+    link = ensure_share_link(
+        project_id=project_id,
+        year=body.year,
+        month=body.month,
+        week=body.week,
+        card_id=str(card.get("id")),
+        title=str(card.get("title") or ""),
+        video_url="",
+        created_by=actor,
+        reset=True,
+    )
+    mark_card_public_share(card, link)
+    doc["cards"] = cards
+    doc["updated_at"] = _now_iso()
+    doc["updated_by"] = actor
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+
+    doc_id = str(doc.get("id") or "")
+    card_id = str(card.get("id") or "")
+    year, month, week = body.year, body.month, body.week
+    last_pct = {"value": -1}
+
+    def on_progress(percent: int) -> None:
+        # Hold UI at 99 until the worker marks ready after GCS compose.
+        pct = max(0, min(99, int(percent)))
+        if pct == last_pct["value"]:
+            return
+        last_pct["value"] = pct
+        _patch_card_assets(
+            doc_id=doc_id,
+            card_id=card_id,
+            asset_updates={"video_transfer_percent": pct, "video_transfer_status": "transferring"},
+        )
+
+    def worker() -> None:
+        stage_token = _bind_project_stages(project_id)
+        try:
+            result = transfer_drive_url_to_gcs(drive_url, on_progress=on_progress)
+            public_url = str(result.get("url") or "")
+            if not playable_video_url(public_url):
+                raise RuntimeError("Transfer finished without a playable video URL")
+
+            fresh = weekly_trackers_col().find_one({"id": doc_id})
+            if not fresh:
+                return
+            cards_fresh = list(fresh.get("cards") or [])
+            target = next(
+                (row for row in cards_fresh if isinstance(row, dict) and str(row.get("id")) == card_id),
+                None,
+            )
+            if not target:
+                return
+            prev = dict(target)
+            assets_ready = dict(target.get("assets") or {})
+            assets_ready["video_url"] = public_url
+            assets_ready["video_source_url"] = (
+                drive_url if is_drive_url(drive_url) else str(assets_ready.get("video_source_url") or "")
+            )
+            assets_ready["video_transfer_status"] = "ready"
+            assets_ready["video_transfer_percent"] = 100
+            assets_ready["video_transfer_error"] = ""
+            assets_ready["video_transfer_ms"] = int(result.get("elapsed_ms") or 0)
+            assets_ready["video_transfer_method"] = str(result.get("method") or "")
+            target["assets"] = assets_ready
+            ready_link = ensure_share_link(
+                project_id=project_id,
+                year=year,
+                month=month,
+                week=week,
+                card_id=card_id,
+                title=str(target.get("title") or ""),
+                video_url=public_url,
+                created_by=actor,
+            )
+            mark_card_public_share(target, ready_link)
+            _advance_tracker_stage(target)
+            apply_card_history(prev, target, by=actor)
+            target["history"] = merge_history(
+                target.get("history"),
+                [
+                    history_event(
+                        "asset",
+                        "Copied Drive video into Plug storage",
+                        detail=f"{result.get('bytes') or 0} bytes in {result.get('elapsed_ms') or 0}ms",
+                    )
+                ],
+                by=actor,
+            )
+            for index, row in enumerate(cards_fresh):
+                if isinstance(row, dict) and str(row.get("id")) == card_id:
+                    cards_fresh[index] = target
+                    break
+            fresh["cards"] = cards_fresh
+            fresh["updated_at"] = _now_iso()
+            fresh["updated_by"] = actor
+            weekly_trackers_col().replace_one({"id": doc_id}, fresh, upsert=True)
+            print(
+                f"[tracker] drive ingest ready card={card_id} elapsed_ms={result.get('elapsed_ms')}",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            _patch_card_assets(
+                doc_id=doc_id,
+                card_id=card_id,
+                asset_updates={
+                    "video_transfer_status": "failed",
+                    "video_transfer_error": str(exc)[:500],
+                    "video_url": drive_url if is_drive_url(drive_url) else drive_url,
+                },
+                actor=actor,
+            )
+            print(f"[tracker] drive ingest failed: {exc}", flush=True)
+        finally:
+            _stage_orders.reset(stage_token)
+
+    threading.Thread(target=worker, daemon=True, name=f"drive-ingest-{card_id}").start()
+
+    response = _weekly_response(
+        _filter_week_for_domains(_filter_week_for_editor(doc, auth), auth, project_id),
+        languages,
+    )
+    response["share_url"] = link.get("share_url")
+    response["share_token"] = link.get("token")
+    response["transfer"] = {
+        "status": "transferring",
+        "bytes": 0,
+        "elapsed_ms": 0,
+        "method": "background",
+        "parts": 0,
+        "video_url": "",
+    }
+    return response
+
+
 @router.post("/weekly.tracker.video.share")
 @_with_project_stages
 def weekly_tracker_video_share(body: VideoShareBody, auth: dict = Depends(current_user)):
@@ -2233,12 +2481,126 @@ def weekly_tracker_video_share(body: VideoShareBody, auth: dict = Depends(curren
     )
     if not _has_video_file(card):
         raise HTTPException(400, "Upload the video before sharing it")
+    playable = playable_video_url((card.get("assets") or {}).get("video_url"))
+    if not playable:
+        raise HTTPException(
+            400,
+            "Wait for the Drive copy to finish (or upload the file) before sharing a public link",
+        )
     if str(card.get("review_state") or "") == "approved":
         raise HTTPException(400, "This video is already approved")
     previous = dict(card)
+    link = ensure_share_link(
+        project_id=project_id,
+        year=body.year,
+        month=body.month,
+        week=body.week,
+        card_id=str(card.get("id")),
+        title=str(card.get("title") or ""),
+        video_url=playable,
+        created_by=actor,
+    )
+    mark_card_public_share(card, link)
     card["review_state"] = "shared"
     card["stage"] = "shared_with_doctor"
-    return _save_review_card(doc, cards, card, previous, actor, languages, auth, project_id, "Shared the video for review")
+    response = _save_review_card(
+        doc, cards, card, previous, actor, languages, auth, project_id, "Shared the video for review"
+    )
+    response["share_url"] = link.get("share_url")
+    response["share_token"] = link.get("token")
+    return response
+
+
+@router.get("/share/video/{token}")
+def public_shared_video(token: str):
+    link = get_share_by_token(token)
+    if not link:
+        raise HTTPException(404, "This share link is invalid or expired")
+    doc, card = load_share_card(link)
+    if not card:
+        raise HTTPException(404, "This video is no longer available")
+    assets = card.get("assets") if isinstance(card.get("assets"), dict) else {}
+    transfer_status = str(assets.get("video_transfer_status") or link.get("status") or "").strip()
+    # While a new cut is copying, never fall back to a previous GCS URL on the share row.
+    if transfer_status in {"transferring", "pending", "failed"}:
+        video_url = ""
+    else:
+        video_url = playable_video_url(assets.get("video_url")) or playable_video_url(link.get("video_url"))
+        if video_url and video_url != link.get("video_url"):
+            link = sync_share_video_url(link, video_url)
+    comments = [
+        {
+            "id": row.get("id"),
+            "text": row.get("text"),
+            "timestamp_seconds": row.get("timestamp_seconds") or 0,
+            "created_at": row.get("created_at"),
+            "created_by": row.get("created_by") or "",
+            "author_name": row.get("author_name") or "",
+        }
+        for row in (card.get("review_comments") or [])
+        if isinstance(row, dict)
+    ]
+    status = "ready" if video_url else (transfer_status or "pending")
+    try:
+        transfer_percent = max(0, min(100, int(assets.get("video_transfer_percent") or 0)))
+    except (TypeError, ValueError):
+        transfer_percent = 100 if video_url else 0
+    if video_url:
+        transfer_percent = 100
+    return {
+        "token": link.get("token"),
+        "title": str(card.get("title") or link.get("title") or "Video review"),
+        "video_url": video_url,
+        "status": status,
+        "transfer_percent": transfer_percent,
+        "review_state": str(card.get("review_state") or ""),
+        "comments": comments,
+        "share_url": public_share_url(str(link.get("token") or token)),
+    }
+
+
+@router.post("/share/video/{token}/comment")
+def public_shared_video_comment(token: str, body: PublicShareCommentBody):
+    link = get_share_by_token(token)
+    if not link:
+        raise HTTPException(404, "This share link is invalid or expired")
+    doc, card = load_share_card(link)
+    if not doc or not card:
+        raise HTTPException(404, "This video is no longer available")
+    if not playable_video_url((card.get("assets") or {}).get("video_url")):
+        raise HTTPException(400, "The video is still copying — try again in a moment")
+    text = str(body.text or "").strip()
+    if not text:
+        raise HTTPException(400, "Write a comment")
+    if len(text) > 2000:
+        raise HTTPException(400, "Keep the comment under 2000 characters")
+    try:
+        seconds = max(0.0, float(body.timestamp_seconds or 0))
+    except (TypeError, ValueError):
+        seconds = 0.0
+    author = str(body.author_name or "").strip()[:80] or "Guest"
+    comments = list(card.get("review_comments") or [])
+    comments.append(
+        {
+            "id": _new_id("review"),
+            "text": text,
+            "timestamp_seconds": round(seconds, 1),
+            "created_by": "public_share",
+            "author_name": author,
+            "created_at": _now_iso(),
+        }
+    )
+    card["review_comments"] = comments
+    cards = list(doc.get("cards") or [])
+    for index, row in enumerate(cards):
+        if isinstance(row, dict) and str(row.get("id")) == str(card.get("id")):
+            cards[index] = card
+            break
+    doc["cards"] = cards
+    doc["updated_at"] = _now_iso()
+    doc["updated_by"] = "public_share"
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+    return public_shared_video(token)
 
 
 @router.post("/weekly.tracker.client.decision")

@@ -338,3 +338,34 @@ def delete_file(blob_path: str) -> None:
         blob.delete()
     except Exception as e:
         print(f"Failed to delete GCS file {blob_path}: {e}", flush=True)
+
+
+def compose_objects(
+    folder: str,
+    source_blob_paths: list[str],
+    dest_filename: str,
+    content_type: str = "video/mp4",
+) -> str:
+    """Compose existing objects (in order) into folder/dest_filename and return the public URL."""
+    if not settings.GCS_BUCKET_NAME:
+        raise ValueError("GCS_BUCKET_NAME is not set in config.")
+    paths = [str(path or "").strip() for path in source_blob_paths if str(path or "").strip()]
+    if not paths:
+        raise ValueError("No source objects to compose")
+    if len(paths) > 32:
+        raise ValueError("GCS compose accepts at most 32 objects")
+
+    client = _get_gcs_client()
+    bucket = client.bucket(settings.GCS_BUCKET_NAME)
+    prefix = f"{folder.strip('/')}/" if folder else ""
+    dest_path = f"{prefix}{Path(dest_filename).name}"
+    dest = bucket.blob(dest_path)
+    sources = [bucket.blob(path) for path in paths]
+    print(
+        f"[gcs] compose path={dest_path} parts={len(sources)} content_type={content_type}",
+        flush=True,
+    )
+    dest.content_type = content_type
+    dest.compose(sources)
+    _maybe_make_public(dest, dest_path, content_type)
+    return _public_url(dest, dest_path)
