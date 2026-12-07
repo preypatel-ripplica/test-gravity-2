@@ -151,7 +151,8 @@ FACEBOOK_REDIRECT_URI = _env(
 FACEBOOK_OAUTH_SCOPES = _env(
     "FACEBOOK_OAUTH_SCOPES",
     # Fallback when PLUG_META_FB_CONFIG_ID is unset. Prefer Login config IDs below.
-    "pages_show_list,pages_manage_posts,business_management",
+    # pages_read_engagement is required by Meta as a dependency of pages_manage_posts.
+    "pages_show_list,pages_read_engagement,pages_manage_posts,business_management",
 )
 # Facebook Login for Business configuration IDs (Unified Login). When set,
 # Instagram/Facebook connect uses facebook.com/dialog/oauth?config_id=...

@@ -36,6 +36,7 @@ frontend/dev-dist/
 *.local
 
 # Runtime / local artifacts
+tmp_test_video/
 backend/social_assets/
 backend/narration_cache/
 backend/reports/

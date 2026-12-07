@@ -502,6 +502,20 @@ export default function ClientStaticContent() {
     return list
   }
 
+  function friendlyPublishError(err) {
+    const raw = String(err?.message || '')
+    if (/missing permissions|does not exist|error_subcode.:33|pages_manage_posts/i.test(raw)) {
+      return 'Facebook could not publish to this Page. Disconnect and reconnect Facebook, select the Page again, and make sure Plug is allowed to create content on that Page.'
+    }
+    if (/instagram/i.test(raw) && /fail|error|502|400/i.test(raw)) {
+      return 'Instagram publish failed. Check the image/caption and that Instagram is still connected, then try again.'
+    }
+    if (/HTTP \d{3}:/.test(raw) || raw.includes('{"error"')) {
+      return 'Publish failed. Try again, or reconnect the account in Connections.'
+    }
+    return raw || 'Publish failed.'
+  }
+
   async function publishNow() {
     if (!bag.socialPostId || bag.busy) return
     const targets = selectedTargets()
@@ -521,7 +535,7 @@ export default function ClientStaticContent() {
       bag.step = 3
       bag.max = 3
     } catch (err) {
-      bag.designerNote = err?.message || 'Publish failed.'
+      bag.designerNote = friendlyPublishError(err)
     }
     bag.busy = ''
     redraw()
@@ -970,7 +984,6 @@ export default function ClientStaticContent() {
               {!conn.loading && !conn.Instagram && !conn.Facebook ? (
                 <p className="mut">Connect Instagram or a Facebook Page in Connections before publishing.</p>
               ) : null}
-              <p className="mut">Publishes a real static post to Meta (not a local-only mark).</p>
             </div>
           </div>
         )

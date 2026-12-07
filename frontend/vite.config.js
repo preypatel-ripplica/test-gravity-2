@@ -106,6 +106,13 @@ export default defineConfig({
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
       },
+      // Public video share APIs only — keep /share/v/* for the React page
+      '/share/video': {
+        target: 'http://127.0.0.1:8000',
+        changeOrigin: true,
+        timeout: 10_800_000,
+        proxyTimeout: 10_800_000,
+      },
       // WhatsApp bot API (backend/bot mounted at /bot/api)
       '/bot/api': {
         target: 'http://127.0.0.1:8000',

@@ -239,7 +239,7 @@ export default function SetupPage() {
                 <ul className="setup-perms mut">
                   <li>List Pages you manage</li>
                   <li>Publish posts you approve</li>
-                  <li>Read engagement for analytics</li>
+                  <li>Read Page content needed to publish</li>
                 </ul>
               ) : null}
               {error ? <div className="error-msg">{error}</div> : null}

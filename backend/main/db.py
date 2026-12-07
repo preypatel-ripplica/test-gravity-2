@@ -37,6 +37,7 @@ from .models import (
     COL_PROJECTS,
     COL_TASKS,
     COL_USERS,
+    COL_VIDEO_SHARE_LINKS,
     COL_WEEKLY_TRACKERS,
 )
 
@@ -111,6 +112,10 @@ def weekly_trackers_col() -> Collection:
 
 def custom_trackers_col() -> Collection:
     return get_db()[COL_CUSTOM_TRACKERS]
+
+
+def video_share_links_col() -> Collection:
+    return get_db()[COL_VIDEO_SHARE_LINKS]
 
 
 def channels_col() -> Collection:
@@ -227,6 +232,18 @@ def ensure_indexes() -> None:
 
     custom_trackers_col().create_index([("id", ASCENDING)], unique=True)
     custom_trackers_col().create_index([("project_id", ASCENDING)], unique=True)
+
+    video_share_links_col().create_index([("token", ASCENDING)], unique=True)
+    video_share_links_col().create_index(
+        [
+            ("project_id", ASCENDING),
+            ("year", ASCENDING),
+            ("month", ASCENDING),
+            ("week", ASCENDING),
+            ("card_id", ASCENDING),
+        ],
+        unique=True,
+    )
 
     channels_col().create_index([("id", ASCENDING)], unique=True)
     channels_col().create_index([("project_id", ASCENDING)])

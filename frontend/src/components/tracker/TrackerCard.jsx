@@ -90,12 +90,33 @@ function PaidAdsSteps({ card, onChange }) {
 
 const VIDEO_ACCEPT = 'video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm'
 
+function isDriveLink(url) {
+  return /drive\.google\.com|docs\.google\.com/i.test(String(url || ''))
+}
+
 function VideoAssetRow({ card, value, onSave, weekContext }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(value || '')
   const [uploading, setUploading] = useState(false)
+  const [startingTransfer, setStartingTransfer] = useState(false)
+  const [sharing, setSharing] = useState(false)
+  const [copied, setCopied] = useState(false)
   const fileRef = useRef(null)
-  const { token, clientId, year, month, week, toast, onWeekUpdate } = weekContext || {}
+  const { token, clientId, year, month, week, toast, onWeekUpdate, reloadWeek } = weekContext || {}
+  const shareUrl = String(card.assets?.public_share_url || '').trim()
+  const transferStatus = String(card.assets?.video_transfer_status || '').trim()
+  const transferPercent = Math.max(0, Math.min(100, Number(card.assets?.video_transfer_percent || 0)))
+  const transferMs = Number(card.assets?.video_transfer_ms || 0)
+  const transferring = transferStatus === 'transferring' || startingTransfer
+  const playable = Boolean(value) && !isDriveLink(value)
+
+  useEffect(() => {
+    if (transferStatus !== 'transferring' || !reloadWeek) return undefined
+    const tick = window.setInterval(() => {
+      reloadWeek().catch(() => {})
+    }, 1500)
+    return () => window.clearInterval(tick)
+  }, [transferStatus, reloadWeek])
 
   async function handleUpload(event) {
     const file = event.target.files?.[0]
@@ -110,7 +131,7 @@ function VideoAssetRow({ card, value, onSave, weekContext }) {
       )
       if (onWeekUpdate) onWeekUpdate(result)
       else if (result.file?.url) onSave(result.file.url)
-      toast('Video uploaded', 'success')
+      toast(result.share_url ? 'Video uploaded — public link ready' : 'Video uploaded', 'success')
     } catch (err) {
       toast(err.message, 'error')
     } finally {
@@ -118,11 +139,115 @@ function VideoAssetRow({ card, value, onSave, weekContext }) {
     }
   }
 
+  async function saveDriveOrLink() {
+    const next = draft.trim()
+    if (!next) return
+    if (!token || !clientId) {
+      onSave(next)
+      setEditing(false)
+      return
+    }
+    if (!isDriveLink(next) && !/^https?:\/\//i.test(next)) {
+      toast('Paste a full https link', 'error')
+      return
+    }
+    setEditing(false)
+    setStartingTransfer(true)
+    try {
+      const result = await api.ingestTrackerDriveVideo(token, {
+        clientId,
+        year,
+        month,
+        week,
+        cardId: card.id,
+        driveUrl: next,
+      })
+      onWeekUpdate?.(result)
+      toast(
+        result.share_url
+          ? 'Copy started — public link ready. Video will play when the copy finishes.'
+          : 'Copy started in the background',
+        'success',
+      )
+    } catch (err) {
+      toast(err.message, 'error')
+      onSave(next)
+    } finally {
+      setStartingTransfer(false)
+    }
+  }
+
+  async function copyShareLink() {
+    let link = shareUrl
+    if (!link && token && clientId && (playable || transferring)) {
+      setSharing(true)
+      try {
+        if (playable) {
+          const result = await api.shareTrackerVideo(token, {
+            clientId, year, month, week, cardId: card.id,
+          })
+          onWeekUpdate?.(result)
+          link = String(result.share_url || '').trim()
+        }
+      } catch (err) {
+        toast(err.message, 'error')
+        setSharing(false)
+        return
+      } finally {
+        setSharing(false)
+      }
+    }
+    if (!link) {
+      toast('Public link is not ready yet', 'error')
+      return
+    }
+    try {
+      await navigator.clipboard.writeText(link)
+      setCopied(true)
+      toast('Public review link copied', 'success')
+      window.setTimeout(() => setCopied(false), 2000)
+    } catch {
+      toast(link, 'info')
+    }
+  }
+
+  async function shareWithDoctor() {
+    if (!token || !clientId || !playable) return
+    setSharing(true)
+    try {
+      const result = await api.shareTrackerVideo(token, {
+        clientId, year, month, week, cardId: card.id,
+      })
+      onWeekUpdate?.(result)
+      const link = String(result.share_url || '').trim()
+      if (link) {
+        try {
+          await navigator.clipboard.writeText(link)
+        } catch {
+          /* ignore */
+        }
+      }
+      toast(link ? 'Shared — public link copied' : 'Marked as shared with the doctor', 'success')
+    } catch (err) {
+      toast(err.message, 'error')
+    } finally {
+      setSharing(false)
+    }
+  }
+
   if (uploading) {
     return (
       <div className="tracker-asset-row is-video is-uploading" data-tracker-section="video">
         <span className="tracker-kicker">Video for the {audienceNoun(weekContext)}</span>
-        <em><i className="fa-solid fa-spinner fa-spin" /> Uploading…</em>
+        <div className="tracker-transfer-progress" role="status" aria-live="polite">
+          <div className="tracker-transfer-progress-meta">
+            <span>Uploading</span>
+            <i className="fa-solid fa-spinner fa-spin" />
+          </div>
+          <div className="tracker-transfer-progress-track is-indeterminate" role="progressbar">
+            <span />
+          </div>
+        </div>
       </div>
     )
   }
@@ -132,22 +257,65 @@ function VideoAssetRow({ card, value, onSave, weekContext }) {
       <div className="tracker-asset-row is-editing" data-tracker-section="video">
         <span className="tracker-kicker">Video for the {audienceNoun(weekContext)}</span>
         <input className="form-control" autoFocus value={draft} placeholder="Paste Drive URL" onChange={(e) => setDraft(e.target.value)} />
-        <button type="button" className="btn btn-primary btn-sm" onClick={() => { onSave(draft.trim()); setEditing(false) }}>Save</button>
+        <button type="button" className="btn btn-primary btn-sm" onClick={saveDriveOrLink}>Save</button>
         <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(value || ''); setEditing(false) }}>Cancel</button>
       </div>
     )
   }
 
   return (
-    <div className="tracker-asset-row is-video" data-tracker-section="video">
+    <div className={`tracker-asset-row is-video${transferring ? ' is-uploading' : ''}`} data-tracker-section="video">
       <span className="tracker-kicker">Video for the {audienceNoun(weekContext)}</span>
-      <em>{value || 'Not added yet — paste a link or upload'}</em>
-      <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(value || ''); setEditing(true) }}>
+      {transferring ? (
+        <div className="tracker-transfer-progress" role="status" aria-live="polite">
+          <div className="tracker-transfer-progress-meta">
+            <span>
+              {startingTransfer
+                ? 'Starting Drive copy…'
+                : transferPercent >= 99
+                  ? 'Finalizing in Plug storage…'
+                  : 'Copying from Drive in the background'}
+            </span>
+            <strong>{startingTransfer ? 0 : transferPercent}%</strong>
+          </div>
+          <div
+            className="tracker-transfer-progress-track"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={startingTransfer ? 0 : transferPercent}
+            role="progressbar"
+          >
+            <span style={{ width: `${startingTransfer ? 0 : transferPercent}%` }} />
+          </div>
+        </div>
+      ) : (
+        <em>
+          {playable
+            ? value
+            : value
+              ? (transferStatus === 'failed' ? 'Drive copy failed — paste again to retry' : value)
+              : 'Not added yet — paste a Drive link or upload'}
+        </em>
+      )}
+      {playable && transferMs > 0 ? (
+        <span className="tracker-hint">Copied in {(transferMs / 1000).toFixed(1)}s</span>
+      ) : null}
+      <button type="button" className="btn btn-secondary btn-sm" onClick={() => { setDraft(value || ''); setEditing(true) }} disabled={transferring}>
         Paste link
       </button>
-      <button type="button" className="btn btn-primary btn-sm" onClick={() => fileRef.current?.click()}>
+      <button type="button" className="btn btn-primary btn-sm" onClick={() => fileRef.current?.click()} disabled={transferring}>
         Upload from computer
       </button>
+      {shareUrl ? (
+        <button type="button" className="btn btn-secondary btn-sm" disabled={sharing} onClick={copyShareLink}>
+          {copied ? 'Copied' : transferring ? 'Copy link (video preparing)' : 'Copy public link'}
+        </button>
+      ) : null}
+      {playable && card.review_state !== 'shared' && card.review_state !== 'approved' ? (
+        <button type="button" className="btn btn-primary btn-sm" disabled={sharing} onClick={shareWithDoctor}>
+          Share with doctor
+        </button>
+      ) : null}
       <input ref={fileRef} type="file" accept={VIDEO_ACCEPT} hidden onChange={handleUpload} />
     </div>
   )
