@@ -504,16 +504,20 @@ export default function ClientStaticContent() {
 
   function friendlyPublishError(err) {
     const raw = String(err?.message || '')
-    if (/missing permissions|does not exist|error_subcode.:33|pages_manage_posts/i.test(raw)) {
-      return 'Facebook could not publish to this Page. Disconnect and reconnect Facebook, select the Page again, and make sure Plug is allowed to create content on that Page.'
+    const detail = raw.replace(/^HTTP \d{3}:\s*/i, '').trim()
+    if (/Facebook Page is not|Facebook could not publish|Facebook publish failed|Change Page|Page id in Plug/i.test(detail)) {
+      return detail
     }
-    if (/instagram/i.test(raw) && /fail|error|502|400/i.test(raw)) {
-      return 'Instagram publish failed. Check the image/caption and that Instagram is still connected, then try again.'
+    if (/missing permissions|does not exist|error_subcode.:33|pages_manage_posts/i.test(raw)) {
+      return 'Facebook could not publish to this Page. Open Connections → Facebook → Change Page (or Reconnect), select the Page again, then retry.'
+    }
+    if (/Instagram/i.test(detail) && /fail|error|expired|reconnect/i.test(detail)) {
+      return detail.startsWith('Instagram') ? detail : `Instagram publish failed. ${detail}`
     }
     if (/HTTP \d{3}:/.test(raw) || raw.includes('{"error"')) {
-      return 'Publish failed. Try again, or reconnect the account in Connections.'
+      return 'Publish failed. Uncheck one channel and try again to see whether Instagram or Facebook is failing, or reconnect in Connections.'
     }
-    return raw || 'Publish failed.'
+    return detail || raw || 'Publish failed.'
   }
 
   async function publishNow() {

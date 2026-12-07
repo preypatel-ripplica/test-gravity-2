@@ -2023,6 +2023,63 @@ async def social_post_publish(
             fb_conn = get_facebook_connection(body.client_id) or {}
             fb_access_token = (fb_conn.get("page_access_token") or "").strip()
             page_id = (fb_conn.get("selected_page_id") or "").strip()
+            user_token = (fb_conn.get("access_token") or "").strip()
+            if not page_id:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Facebook Page is not selected. Open Connections → Facebook and select a Page.",
+                )
+
+            async def _refresh_page_token_from_accounts() -> tuple[str, str]:
+                if not user_token:
+                    return page_id, fb_access_token
+                accounts_resp = await http_client.get(
+                    "https://graph.facebook.com/v18.0/me/accounts",
+                    params={
+                        "access_token": user_token,
+                        "fields": "id,name,access_token,tasks",
+                    },
+                )
+                if not accounts_resp.is_success:
+                    print(
+                        f"[facebook] me/accounts refresh failed: {(accounts_resp.text or '')[:400]}",
+                        flush=True,
+                    )
+                    return page_id, fb_access_token
+                pages = (accounts_resp.json() or {}).get("data") or []
+                match = next((p for p in pages if str(p.get("id") or "") == page_id and p.get("access_token")), None)
+                if match is None and len(pages) == 1 and pages[0].get("access_token"):
+                    match = pages[0]
+                if not match:
+                    return page_id, fb_access_token
+                new_id = str(match.get("id") or page_id)
+                new_token = str(match.get("access_token") or "")
+                if new_token and (new_token != fb_access_token or new_id != page_id):
+                    fb_conn["selected_page_id"] = new_id
+                    fb_conn["selected_page_name"] = match.get("name") or fb_conn.get("selected_page_name")
+                    fb_conn["page_access_token"] = new_token
+                    save_facebook_connection(body.client_id, fb_conn)
+                    print(
+                        f"[facebook] refreshed page token page={new_id} name={match.get('name')}",
+                        flush=True,
+                    )
+                return new_id, new_token or fb_access_token
+
+            # Stale Page tokens are common after Login for Business reconnect.
+            if fb_access_token:
+                probe = await http_client.get(
+                    f"https://graph.facebook.com/v18.0/{page_id}",
+                    params={"fields": "id,name", "access_token": fb_access_token},
+                )
+                if not probe.is_success:
+                    print(
+                        f"[facebook] page probe failed page={page_id}: {(probe.text or '')[:400]}",
+                        flush=True,
+                    )
+                    page_id, fb_access_token = await _refresh_page_token_from_accounts()
+            else:
+                page_id, fb_access_token = await _refresh_page_token_from_accounts()
+
             if not page_id or not fb_access_token:
                 raise HTTPException(
                     status_code=400,
@@ -2040,19 +2097,44 @@ async def social_post_publish(
             )
             if not fb_resp.is_success:
                 err_body = (fb_resp.text or "")[:500]
-                print(f"[facebook] publish failed page={page_id}: {err_body}", flush=True)
-                if "error_subcode\":33" in err_body or "missing permissions" in err_body.lower():
+                print(
+                    f"[facebook] publish failed page={page_id} image={full_image_url[:120]}: {err_body}",
+                    flush=True,
+                )
+                # One retry after forcing a token refresh from /me/accounts.
+                page_id, fb_access_token = await _refresh_page_token_from_accounts()
+                if fb_access_token:
+                    fb_resp = await http_client.post(
+                        f"https://graph.facebook.com/v18.0/{page_id}/photos",
+                        data={
+                            "url": full_image_url,
+                            "message": body.caption,
+                            "access_token": fb_access_token,
+                            "published": "true",
+                        },
+                    )
+                    err_body = (fb_resp.text or "")[:500] if not fb_resp.is_success else ""
+                if not fb_resp.is_success:
+                    if "error_subcode\":33" in err_body or "missing permissions" in err_body.lower():
+                        raise HTTPException(
+                            status_code=502,
+                            detail=(
+                                "Facebook could not publish to this Page (missing permission or Page access). "
+                                "Open Connections → Facebook → Change Page (or Reconnect), select The Story Plant, then retry. "
+                                f"Page id in Plug: {page_id}."
+                            ),
+                        )
+                    if "url" in err_body.lower() and (
+                        "download" in err_body.lower() or "fetch" in err_body.lower() or "image" in err_body.lower()
+                    ):
+                        raise HTTPException(
+                            status_code=502,
+                            detail="Facebook could not download the post image. Regenerate or re-upload the image, then publish again.",
+                        )
                     raise HTTPException(
                         status_code=502,
-                        detail=(
-                            "Facebook could not publish to this Page (missing permission or Page access). "
-                            "Disconnect and reconnect Facebook, select the Page again, then retry."
-                        ),
+                        detail=f"Facebook publish failed for Page {page_id}. Reconnect the Page in Connections and try again.",
                     )
-                raise HTTPException(
-                    status_code=502,
-                    detail="Facebook publish failed. Reconnect the Page in Connections and try again.",
-                )
             fb_post_id = fb_resp.json().get("id")
             if fb_post_id:
                 permalink_resp = await http_client.get(
