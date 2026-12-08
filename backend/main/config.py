@@ -150,13 +150,15 @@ FACEBOOK_REDIRECT_URI = _env(
 )
 FACEBOOK_OAUTH_SCOPES = _env(
     "FACEBOOK_OAUTH_SCOPES",
-    # Fallback when PLUG_META_FB_CONFIG_ID is unset. Prefer Login config IDs below.
-    # pages_read_engagement is required by Meta as a dependency of pages_manage_posts.
+    # Used when PLUG_META_FB_CONFIG_ID is unset/ignored. Must include
+    # pages_read_engagement — Meta requires it to POST /{page-id}/photos.
     "pages_show_list,pages_read_engagement,pages_manage_posts,business_management",
 )
 # Facebook Login for Business configuration IDs (Unified Login). When set,
 # Instagram/Facebook connect uses facebook.com/dialog/oauth?config_id=...
 # Defaults = Plug Meta app configs (IG publish/insights; Pages list + publish).
+# FB config MUST include pages_read_engagement with pages_manage_posts.
+# 1936459587337465 omitted it and is ignored at runtime until replaced.
 PLUG_META_IG_CONFIG_ID = _env("PLUG_META_IG_CONFIG_ID", "28379611225049093")
 PLUG_META_FB_CONFIG_ID = _env("PLUG_META_FB_CONFIG_ID", "1936459587337465")
 META_GRAPH_VERSION = _env("META_GRAPH_VERSION", "v21.0")

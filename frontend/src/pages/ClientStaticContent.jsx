@@ -505,6 +505,11 @@ export default function ClientStaticContent() {
   function friendlyPublishError(err) {
     const raw = String(err?.message || '')
     const detail = raw.replace(/^HTTP \d{3}:\s*/i, '').trim()
+    if (/pages_read_engagement/i.test(detail) || /pages_read_engagement/i.test(raw)) {
+      return detail.includes('pages_read_engagement')
+        ? detail
+        : 'Facebook publish needs pages_read_engagement. Disconnect Facebook, reconnect, select the Page, then try again.'
+    }
     if (/Facebook Page is not|Facebook could not publish|Facebook publish failed|Change Page|Page id in Plug/i.test(detail)) {
       return detail
     }

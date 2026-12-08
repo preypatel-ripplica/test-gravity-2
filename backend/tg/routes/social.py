@@ -784,8 +784,108 @@ def _ig_config_id() -> str:
     return (os.getenv("PLUG_META_IG_CONFIG_ID") or getattr(settings, "PLUG_META_IG_CONFIG_ID", "") or "").strip()
 
 
+# Login for Business configs that omit pages_read_engagement. Meta requires that
+# permission as a dependency of pages_manage_posts; without it POST /{page}/photos
+# fails with (#200) "pages_read_engagement are not available".
+_FB_CONFIG_IDS_MISSING_READ_ENGAGEMENT = frozenset({"1936459587337465"})
+
+
 def _fb_config_id() -> str:
-    return (os.getenv("PLUG_META_FB_CONFIG_ID") or getattr(settings, "PLUG_META_FB_CONFIG_ID", "") or "").strip()
+    raw = (
+        os.getenv("PLUG_META_FB_CONFIG_ID")
+        or getattr(settings, "PLUG_META_FB_CONFIG_ID", "")
+        or ""
+    ).strip()
+    if raw in _FB_CONFIG_IDS_MISSING_READ_ENGAGEMENT:
+        # Fall back to FACEBOOK_OAUTH_SCOPES so reconnect can grant the dependency.
+        print(
+            f"[facebook] ignoring Login config_id={raw} "
+            "(missing pages_read_engagement); using OAuth scopes",
+            flush=True,
+        )
+        return ""
+    return raw
+
+
+def _facebook_granted_permissions(payload: dict | list | None) -> set[str]:
+    rows = payload.get("data") if isinstance(payload, dict) else payload
+    granted: set[str] = set()
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        name = str(row.get("permission") or "").strip()
+        if name and str(row.get("status") or "").lower() == "granted":
+            granted.add(name)
+    return granted
+
+
+async def _facebook_list_businesses(
+    http_client: httpx.AsyncClient,
+    access_token: str,
+) -> list[dict]:
+    """Call Business Management API so business_management is actually used.
+
+    Login for Business needs this permission to share business-owned Pages;
+    Meta Testing also requires at least one successful Graph call with it.
+    """
+    token = str(access_token or "").strip()
+    if not token:
+        return []
+    try:
+        resp = await http_client.get(
+            "https://graph.facebook.com/v18.0/me/businesses",
+            params={
+                "access_token": token,
+                "fields": "id,name",
+            },
+        )
+    except httpx.HTTPError as exc:
+        print(f"[facebook] me/businesses failed: {exc}", flush=True)
+        return []
+    if not resp.is_success:
+        print(
+            f"[facebook] me/businesses HTTP {resp.status_code}: {(resp.text or '')[:300]}",
+            flush=True,
+        )
+        return []
+    rows = (resp.json() or {}).get("data") or []
+    out: list[dict] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        bid = str(row.get("id") or "").strip()
+        if not bid:
+            continue
+        out.append({"id": bid, "name": str(row.get("name") or "").strip() or bid})
+    if out:
+        print(
+            f"[facebook] business_management ok businesses={len(out)} first={out[0].get('name')}",
+            flush=True,
+        )
+    return out
+
+
+def _facebook_publish_error_detail(err_body: str, *, page_id: str = "") -> str:
+    text = err_body or ""
+    lower = text.lower()
+    if "pages_read_engagement" in lower:
+        return (
+            "Facebook publish needs pages_read_engagement on the Page token "
+            "(required with pages_manage_posts). Disconnect Facebook, reconnect, "
+            "select the Page, then publish again."
+        )
+    if "error_subcode\":33" in text or "missing permissions" in lower:
+        suffix = f" Page id in Plug: {page_id}." if page_id else ""
+        return (
+            "Facebook could not publish to this Page (missing permission or Page access). "
+            "Open Connections → Facebook → Change Page (or Reconnect), select the Page, then retry."
+            + suffix
+        )
+    if "url" in lower and ("download" in lower or "fetch" in lower or "image" in lower):
+        return "Facebook could not download the post image. Regenerate or re-upload the image, then publish again."
+    if page_id:
+        return f"Facebook publish failed for Page {page_id}. Reconnect the Page in Connections and try again."
+    return "Facebook publish failed. Reconnect the Page in Connections and try again."
 
 
 def _meta_graph_version() -> str:
@@ -1080,6 +1180,8 @@ def _facebook_config_response(client_id: str) -> schemas.FacebookConfigResponse:
             connected=bool(connection.get("access_token") and connection.get("facebook_user_id")),
             facebook_user_id=connection.get("facebook_user_id"),
             facebook_username=connection.get("facebook_username"),
+            business_id=connection.get("business_id"),
+            business_name=connection.get("business_name"),
             selected_page_id=connection.get("selected_page_id"),
             selected_page_name=connection.get("selected_page_name"),
         ),
@@ -1141,12 +1243,13 @@ def facebook_connect_url(
         "redirect_uri": settings.FACEBOOK_REDIRECT_URI,
         "state": state,
         "response_type": "code",
+        # Always request the dependency scopes. When a valid Login config_id is set,
+        # Meta uses the configuration's permission set; scopes are the fallback path.
+        "scope": settings.FACEBOOK_OAUTH_SCOPES,
     }
     if config_id:
         params["config_id"] = config_id
         params["prompt"] = "login"
-    else:
-        params["scope"] = settings.FACEBOOK_OAUTH_SCOPES
     version = _meta_graph_version()
     url = f"https://www.facebook.com/{version}/dialog/oauth?{urlencode(params)}"
     return schemas.FacebookConnectUrlResponse(authorization_url=url, state=state)
@@ -1218,6 +1321,12 @@ async def facebook_callback(
             me_resp.raise_for_status()
             me_data = me_resp.json()
 
+            # business_management: list businesses the token can access (required for
+            # Login for Business / business-owned Pages, and for Meta Testing counters).
+            businesses = await _facebook_list_businesses(client, access_token)
+            business_id = businesses[0]["id"] if businesses else None
+            business_name = businesses[0]["name"] if businesses else None
+
             # Resolve a real Page + Page token. Login for Business shares assets in Meta's
             # dialog; Plug must still pick a Page access token from /me/accounts.
             selected_page_id = None
@@ -1253,6 +1362,27 @@ async def facebook_callback(
                         selected_page_name = None
                         page_access_token = None
 
+            # pages_manage_posts cannot publish without pages_read_engagement.
+            perms_resp = await client.get(
+                "https://graph.facebook.com/v18.0/me/permissions",
+                params={"access_token": access_token},
+            )
+            granted = _facebook_granted_permissions(
+                perms_resp.json() if perms_resp.is_success else None
+            )
+            if "pages_read_engagement" not in granted:
+                print(
+                    f"[facebook] token missing pages_read_engagement "
+                    f"client={client_id} granted={sorted(granted)}",
+                    flush=True,
+                )
+                return _social_oauth_redirect(
+                    provider="facebook",
+                    client_id=client_id,
+                    status_value="missing_pages_read_engagement",
+                    state_row=state_row,
+                )
+
         now = datetime.now(timezone.utc)
         expires_in = int(long_data.get("expires_in") or 5184000)
         expires_at = (now + timedelta(seconds=expires_in)).isoformat()
@@ -1263,6 +1393,8 @@ async def facebook_callback(
                 "username": username,
                 "facebook_user_id": me_data.get("id"),
                 "facebook_username": me_data.get("name"),
+                "business_id": business_id,
+                "business_name": business_name,
                 "selected_page_id": selected_page_id,
                 "selected_page_name": selected_page_name,
                 "page_access_token": page_access_token,
@@ -1302,6 +1434,16 @@ async def facebook_pages_get(
 
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
+            # Refresh business list (business_management) whenever Pages are loaded.
+            businesses = await _facebook_list_businesses(client, access_token)
+            if businesses and (
+                connection.get("business_id") != businesses[0]["id"]
+                or connection.get("business_name") != businesses[0]["name"]
+            ):
+                connection["business_id"] = businesses[0]["id"]
+                connection["business_name"] = businesses[0]["name"]
+                save_facebook_connection(body.client_id, connection)
+
             resp = await client.get(
                 "https://graph.facebook.com/v18.0/me/accounts",
                 params={
@@ -1321,7 +1463,7 @@ async def facebook_pages_get(
                 and p.get("access_token")
                 and str(p.get("id")) != user_id
             ]
-            return {"pages": pages}
+            return {"pages": pages, "businesses": businesses}
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=500, detail=f"Failed to fetch Facebook pages: {exc}")
 
@@ -2115,25 +2257,9 @@ async def social_post_publish(
                     )
                     err_body = (fb_resp.text or "")[:500] if not fb_resp.is_success else ""
                 if not fb_resp.is_success:
-                    if "error_subcode\":33" in err_body or "missing permissions" in err_body.lower():
-                        raise HTTPException(
-                            status_code=502,
-                            detail=(
-                                "Facebook could not publish to this Page (missing permission or Page access). "
-                                "Open Connections → Facebook → Change Page (or Reconnect), select The Story Plant, then retry. "
-                                f"Page id in Plug: {page_id}."
-                            ),
-                        )
-                    if "url" in err_body.lower() and (
-                        "download" in err_body.lower() or "fetch" in err_body.lower() or "image" in err_body.lower()
-                    ):
-                        raise HTTPException(
-                            status_code=502,
-                            detail="Facebook could not download the post image. Regenerate or re-upload the image, then publish again.",
-                        )
                     raise HTTPException(
                         status_code=502,
-                        detail=f"Facebook publish failed for Page {page_id}. Reconnect the Page in Connections and try again.",
+                        detail=_facebook_publish_error_detail(err_body, page_id=page_id),
                     )
             fb_post_id = fb_resp.json().get("id")
             if fb_post_id:
