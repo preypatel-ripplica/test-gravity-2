@@ -58,7 +58,12 @@ export default function SetupPage() {
     if (ig === 'success') toast('Instagram connected.', 'success')
     else if (ig) toast('Instagram connection failed. Try again.', 'error')
     if (fb === 'success') toast('Facebook connected.', 'success')
-    else if (fb) toast('Facebook connection failed. Try again.', 'error')
+    else if (fb === 'missing_pages_read_engagement') {
+      toast(
+        'Facebook needs pages_read_engagement for publish. Add it to the Login configuration, then reconnect.',
+        'error',
+      )
+    } else if (fb) toast('Facebook connection failed. Try again.', 'error')
 
     setSearchParams({}, { replace: true })
   }, [searchParams, setSearchParams, toast])

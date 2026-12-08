@@ -533,6 +533,8 @@ class FacebookConnectionSummary(BaseModel):
     connected: bool
     facebook_user_id: Optional[str] = None
     facebook_username: Optional[str] = None
+    business_id: Optional[str] = None
+    business_name: Optional[str] = None
     selected_page_id: Optional[str] = None
     selected_page_name: Optional[str] = None
 

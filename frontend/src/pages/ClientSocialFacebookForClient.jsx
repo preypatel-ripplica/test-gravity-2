@@ -66,7 +66,12 @@ export default function ClientSocialFacebook() {
     const status = searchParams.get('facebook_auth')
     if (!status) return
     if (status === 'success') toast('Facebook connected.', 'success')
-    else toast('Facebook connection failed. Try again.', 'error')
+    else if (status === 'missing_pages_read_engagement') {
+      toast(
+        'Facebook connected without pages_read_engagement, which publish needs. In Meta → Facebook Login for Business → Configurations, include pages_read_engagement with pages_manage_posts, then reconnect.',
+        'error',
+      )
+    } else toast('Facebook connection failed. Try again.', 'error')
     setSearchParams({}, { replace: true })
   }, [searchParams, setSearchParams, toast])
 
@@ -182,6 +187,9 @@ export default function ClientSocialFacebook() {
                     <h3>{config.connection.selected_page_name}</h3>
                     <p>Page ID: {config.connection.selected_page_id}</p>
                     <p>Connected via: {config.connection.facebook_username}</p>
+                    {config.connection.business_name ? (
+                      <p>Business: {config.connection.business_name}</p>
+                    ) : null}
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
