@@ -14,49 +14,40 @@ export default function ClientSocialFacebook() {
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [config, setConfig] = useState(null)
-  const [form, setForm] = useState({ app_id: '', app_secret: '' })
-  
+
   const [pagesLoading, setPagesLoading] = useState(false)
   const [pages, setPages] = useState([])
   const [selectingPage, setSelectingPage] = useState(false)
-  const [showAdvanced, setShowAdvanced] = useState(false)
+
+  const loadPages = useCallback(async () => {
+    setPagesLoading(true)
+    try {
+      const { pages: nextPages } = await api.getFacebookPages(token, clientId)
+      setPages(nextPages || [])
+    } catch (err) {
+      toast(`Failed to load Facebook pages: ${err.message}`, 'error')
+    } finally {
+      setPagesLoading(false)
+    }
+  }, [token, clientId, toast])
 
   const loadConfig = useCallback(async () => {
     setLoading(true)
     try {
       const data = await api.getFacebookConfig(token, clientId)
       setConfig(data)
-      setForm({
-        app_id: data.uses_platform_app ? '' : data.app_id || '',
-        app_secret: '',
-      })
-      if (!data.uses_platform_app && data.app_id) setShowAdvanced(true)
 
-      // If connected but no page selected, try to load pages
       if (data?.connection?.connected && !data?.connection?.selected_page_id) {
-        loadPages()
+        void loadPages()
       }
     } catch (err) {
       toast(`Failed to load Facebook config: ${err.message}`, 'error')
     } finally {
       setLoading(false)
     }
-  }, [token, clientId, toast])
-  
-  const loadPages = async () => {
-    setPagesLoading(true)
-    try {
-      const { pages } = await api.getFacebookPages(token, clientId)
-      setPages(pages || [])
-    } catch (err) {
-      toast(`Failed to load Facebook pages: ${err.message}`, 'error')
-    } finally {
-      setPagesLoading(false)
-    }
-  }
+  }, [token, clientId, toast, loadPages])
 
   useEffect(() => {
     if (token && clientId) void loadConfig()
@@ -68,27 +59,12 @@ export default function ClientSocialFacebook() {
     if (status === 'success') toast('Facebook connected.', 'success')
     else if (status === 'missing_pages_read_engagement') {
       toast(
-        'Facebook connected without pages_read_engagement, which publish needs. In Meta → Facebook Login for Business → Configurations, include pages_read_engagement with pages_manage_posts, then reconnect.',
+        'Facebook connected, but publishing permissions are incomplete. Please reconnect and approve all requested permissions.',
         'error',
       )
     } else toast('Facebook connection failed. Try again.', 'error')
     setSearchParams({}, { replace: true })
   }, [searchParams, setSearchParams, toast])
-
-  async function handleSave(event) {
-    event.preventDefault()
-    setSaving(true)
-    try {
-      const data = await api.saveFacebookConfig(token, clientId, form)
-      setConfig(data)
-      setForm({ app_id: data.app_id || '', app_secret: '' })
-      toast('Facebook app configuration saved.', 'success')
-    } catch (err) {
-      toast(err.message, 'error')
-    } finally {
-      setSaving(false)
-    }
-  }
 
   async function handleConnect() {
     setConnecting(true)
@@ -100,7 +76,7 @@ export default function ClientSocialFacebook() {
       setConnecting(false)
     }
   }
-  
+
   async function handleDisconnect() {
     try {
       const data = await api.disconnectFacebook(token, clientId)
@@ -111,16 +87,16 @@ export default function ClientSocialFacebook() {
       toast(err.message, 'error')
     }
   }
-  
+
   async function handleSelectPage(page) {
     setSelectingPage(true)
     try {
       const data = await api.selectFacebookPage(
-        token, 
-        clientId, 
-        page.id, 
-        page.name, 
-        page.access_token
+        token,
+        clientId,
+        page.id,
+        page.name,
+        page.access_token,
       )
       setConfig(data)
       toast(`Selected page: ${page.name}`, 'success')
@@ -131,15 +107,59 @@ export default function ClientSocialFacebook() {
     }
   }
 
-  async function copyCallback() {
-    const value = config?.redirect_uri || ''
-    if (!value) return
-    await navigator.clipboard.writeText(value)
-    toast('Callback URL copied.', 'success')
-  }
-
   const connected = !!config?.connection?.connected
   const selectedPageId = config?.connection?.selected_page_id
+  const canConnect = Boolean(config?.app_id && config?.has_app_secret)
+
+  function renderPagePicker({ allowChange }) {
+    return (
+      <>
+        {allowChange ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            style={{ marginTop: '0.75rem' }}
+            onClick={() => {
+              void loadPages()
+            }}
+          >
+            Change Page
+          </button>
+        ) : null}
+        {pagesLoading ? <p style={{ marginTop: 8 }}>Loading pages…</p> : null}
+        {!pagesLoading && pages.length > 0 ? (
+          <div
+            className="pages-list"
+            style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}
+          >
+            {pages.map((page) => (
+              <div
+                key={page.id}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  background: 'var(--bg-tertiary)',
+                  padding: '0.5rem 1rem',
+                  borderRadius: '4px',
+                }}
+              >
+                <span>{page.name}</span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => handleSelectPage(page)}
+                  disabled={selectingPage || page.id === selectedPageId}
+                >
+                  {page.id === selectedPageId ? 'Selected' : 'Select'}
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </>
+    )
+  }
 
   return (
     <>
@@ -177,32 +197,42 @@ export default function ClientSocialFacebook() {
           <section className="card profile-form social-card">
             <div className="profile-section">
               <h2>Facebook Page</h2>
-              
+
               {connected && selectedPageId ? (
                 <div className="connected-account">
-                  <div className="connected-account-icon" style={{background: '#1877f2', color: '#fff'}}>
+                  <div className="connected-account-icon" style={{ background: '#1877f2', color: '#fff' }}>
                     <i className="fa-brands fa-facebook-f" />
                   </div>
                   <div style={{ flex: 1 }}>
                     <h3>{config.connection.selected_page_name}</h3>
-                    <p>Page ID: {config.connection.selected_page_id}</p>
-                    <p>Connected via: {config.connection.facebook_username}</p>
                     {config.connection.business_name ? (
                       <p>Business: {config.connection.business_name}</p>
                     ) : null}
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      style={{ marginTop: '0.75rem' }}
-                      onClick={() => {
-                        loadPages()
-                      }}
-                    >
-                      Change Page
-                    </button>
-                    {pagesLoading ? <p style={{ marginTop: 8 }}>Loading pages…</p> : null}
-                    {!pagesLoading && pages.length > 0 ? (
-                      <div className="pages-list" style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                    <p>Connected via {config.connection.facebook_username}</p>
+                    {renderPagePicker({ allowChange: true })}
+                  </div>
+                </div>
+              ) : connected && !selectedPageId ? (
+                <div className="connected-account">
+                  <div className="connected-account-icon" style={{ background: '#1877f2', color: '#fff' }}>
+                    <i className="fa-brands fa-facebook-f" />
+                  </div>
+                  <div style={{ flex: 1 }}>
+                    <h3>Connected as {config.connection.facebook_username}</h3>
+                    <p>Select a Facebook Page below to enable posting.</p>
+
+                    {pagesLoading ? (
+                      <p>Loading pages...</p>
+                    ) : pages.length > 0 ? (
+                      <div
+                        className="pages-list"
+                        style={{
+                          marginTop: '1rem',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.5rem',
+                        }}
+                      >
                         {pages.map((page) => (
                           <div
                             key={page.id}
@@ -215,49 +245,9 @@ export default function ClientSocialFacebook() {
                               borderRadius: '4px',
                             }}
                           >
-                            <span>
-                              {page.name}
-                              <span className="mut" style={{ marginLeft: 8 }}>
-                                {page.id}
-                              </span>
-                            </span>
+                            <span>{page.name}</span>
                             <button
                               type="button"
-                              className="btn btn-primary btn-sm"
-                              onClick={() => handleSelectPage(page)}
-                              disabled={selectingPage || page.id === selectedPageId}
-                            >
-                              {page.id === selectedPageId ? 'Selected' : 'Select'}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                </div>
-              ) : connected && !selectedPageId ? (
-                <div className="connected-account">
-                  <div className="connected-account-icon" style={{background: '#1877f2', color: '#fff'}}>
-                    <i className="fa-brands fa-facebook-f" />
-                  </div>
-                  <div style={{flex: 1}}>
-                    <h3>Connected as {config.connection.facebook_username}</h3>
-                    <p>Select a Facebook Page below to enable posting.</p>
-                    
-                    {pagesLoading ? (
-                      <p>Loading pages...</p>
-                    ) : pages.length > 0 ? (
-                      <div className="pages-list" style={{marginTop: '1rem', display: 'flex', flexDirection: 'column', gap: '0.5rem'}}>
-                        {pages.map(page => (
-                          <div key={page.id} style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--bg-tertiary)', padding: '0.5rem 1rem', borderRadius: '4px'}}>
-                            <span>
-                              {page.name}
-                              <span className="mut" style={{ marginLeft: 8 }}>
-                                {page.id}
-                              </span>
-                            </span>
-                            <button 
-                              type="button" 
                               className="btn btn-primary btn-sm"
                               onClick={() => handleSelectPage(page)}
                               disabled={selectingPage}
@@ -268,14 +258,16 @@ export default function ClientSocialFacebook() {
                         ))}
                       </div>
                     ) : (
-                      <p style={{color: 'var(--error-text)', marginTop: '0.5rem'}}>No pages found. Reconnect Facebook and share the Page in the Meta dialog.</p>
+                      <p style={{ color: 'var(--error-text)', marginTop: '0.5rem' }}>
+                        No pages found. Reconnect Facebook and share the Page in the Meta dialog.
+                      </p>
                     )}
-                    
-                    <button 
-                      type="button" 
-                      className="btn btn-secondary btn-sm" 
-                      style={{marginTop: '1rem'}}
-                      onClick={loadPages}
+
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      style={{ marginTop: '1rem' }}
+                      onClick={() => void loadPages()}
                     >
                       <i className="fa-solid fa-rotate-right" /> Refresh Pages
                     </button>
@@ -292,7 +284,7 @@ export default function ClientSocialFacebook() {
                   type="button"
                   className="btn btn-primary"
                   onClick={handleConnect}
-                  disabled={connecting || !(config?.app_id && config?.has_app_secret)}
+                  disabled={connecting || !canConnect}
                 >
                   <i className={`${connecting ? 'fa-solid fa-spinner fa-spin' : 'fa-brands fa-facebook'}`} />
                   {connected ? 'Reconnect Facebook' : 'Connect Facebook'}
@@ -304,74 +296,13 @@ export default function ClientSocialFacebook() {
                   </button>
                 ) : null}
               </div>
-              {config?.uses_platform_app && config?.app_id ? (
+              {!canConnect ? (
                 <p className="profile-section-desc" style={{ marginTop: 12 }}>
-                  Using the platform Meta app (App ID {config.app_id}).
-                </p>
-              ) : null}
-              {!config?.app_id || !config?.has_app_secret ? (
-                <p className="profile-section-desc" style={{ marginTop: 12 }}>
-                  Platform Meta app credentials are missing. Set PLUG_META_APP_ID and PLUG_META_APP_SECRET, or add a
-                  client app under Advanced.
+                  Facebook connect is temporarily unavailable. Please try again later or contact support.
                 </p>
               ) : null}
             </div>
           </section>
-
-          <form className="card profile-form social-card" onSubmit={handleSave}>
-            <section className="profile-section">
-              <h2>Advanced app override</h2>
-              <p className="profile-section-desc">
-                Optional. Leave blank to use the platform Meta app.
-              </p>
-              {!showAdvanced ? (
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAdvanced(true)}>
-                  Show advanced
-                </button>
-              ) : (
-                <>
-                  <div className="input-grid">
-                    <label className="input-group">
-                      <span>Facebook App ID</span>
-                      <input
-                        value={form.app_id}
-                        onChange={(event) => setForm((prev) => ({ ...prev, app_id: event.target.value }))}
-                        placeholder="1234567890"
-                      />
-                    </label>
-                    <label className="input-group">
-                      <span>Facebook App Secret</span>
-                      <input
-                        type="password"
-                        value={form.app_secret}
-                        onChange={(event) =>
-                          setForm((prev) => ({ ...prev, app_secret: event.target.value }))
-                        }
-                        placeholder={config?.has_app_secret ? 'Saved. Enter only to replace.' : 'App secret'}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="callback-box">
-                    <div>
-                      <span>OAuth Callback URL</span>
-                      <strong>{config?.redirect_uri}</strong>
-                    </div>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={copyCallback}>
-                      <i className="fa-solid fa-copy" /> Copy
-                    </button>
-                  </div>
-
-                  <div className="form-actions">
-                    <button type="submit" className="btn btn-primary" disabled={saving || !form.app_id.trim()}>
-                      <i className={`fa-solid ${saving ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`} />
-                      {saving ? 'Saving…' : 'Save override'}
-                    </button>
-                  </div>
-                </>
-              )}
-            </section>
-          </form>
         </div>
       )}
     </>
