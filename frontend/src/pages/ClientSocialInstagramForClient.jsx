@@ -14,22 +14,14 @@ export default function ClientSocialInstagram() {
   const [searchParams, setSearchParams] = useSearchParams()
 
   const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
   const [connecting, setConnecting] = useState(false)
   const [config, setConfig] = useState(null)
-  const [form, setForm] = useState({ app_id: '', app_secret: '' })
-  const [showAdvanced, setShowAdvanced] = useState(false)
 
   const loadConfig = useCallback(async () => {
     setLoading(true)
     try {
       const data = await api.getInstagramConfig(token, clientId)
       setConfig(data)
-      setForm({
-        app_id: data.uses_platform_app ? '' : data.app_id || '',
-        app_secret: '',
-      })
-      if (!data.uses_platform_app && data.app_id) setShowAdvanced(true)
     } catch (err) {
       toast(`Failed to load Instagram config: ${err.message}`, 'error')
     } finally {
@@ -48,24 +40,6 @@ export default function ClientSocialInstagram() {
     else toast('Instagram connection failed. Try again.', 'error')
     setSearchParams({}, { replace: true })
   }, [searchParams, setSearchParams, toast])
-
-  async function handleSave(event) {
-    event.preventDefault()
-    setSaving(true)
-    try {
-      const data = await api.saveInstagramConfig(token, clientId, form)
-      setConfig(data)
-      setForm({
-        app_id: data.uses_platform_app ? '' : data.app_id || '',
-        app_secret: '',
-      })
-      toast('Instagram app configuration saved.', 'success')
-    } catch (err) {
-      toast(err.message, 'error')
-    } finally {
-      setSaving(false)
-    }
-  }
 
   async function handleConnect() {
     setConnecting(true)
@@ -92,13 +66,6 @@ export default function ClientSocialInstagram() {
     } catch (err) {
       toast(err.message, 'error')
     }
-  }
-
-  async function copyCallback() {
-    const value = config?.redirect_uri || ''
-    if (!value) return
-    await navigator.clipboard.writeText(value)
-    toast('Callback URL copied.', 'success')
   }
 
   const connected = !!config?.connection?.connected
@@ -147,10 +114,7 @@ export default function ClientSocialInstagram() {
                   </div>
                   <div>
                     <h3>@{config.connection.instagram_username || 'instagram'}</h3>
-                    <p>Instagram User ID: {config.connection.instagram_user_id}</p>
-                    {config.connection.token_expires_at && (
-                      <p>Token expires: {new Date(config.connection.token_expires_at).toLocaleString()}</p>
-                    )}
+                    <p>Ready for publishing and analytics.</p>
                   </div>
                 </div>
               ) : (
@@ -178,72 +142,11 @@ export default function ClientSocialInstagram() {
               </div>
               {!canConnect ? (
                 <p className="profile-section-desc" style={{ marginTop: 12 }}>
-                  Platform Meta app credentials are missing. Set PLUG_META_APP_ID and PLUG_META_APP_SECRET, or add a
-                  client app under Advanced.
-                </p>
-              ) : config?.uses_platform_app ? (
-                <p className="profile-section-desc" style={{ marginTop: 12 }}>
-                  Using the platform Meta app (App ID {config.app_id}).
+                  Instagram connect is temporarily unavailable. Please try again later or contact support.
                 </p>
               ) : null}
             </div>
           </section>
-
-          <form className="card profile-form social-card" onSubmit={handleSave}>
-            <section className="profile-section">
-              <h2>Advanced app override</h2>
-              <p className="profile-section-desc">
-                Optional. Leave blank to use the platform Meta app. Only needed if this client must use a
-                different Instagram app.
-              </p>
-              {!showAdvanced ? (
-                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAdvanced(true)}>
-                  Show advanced
-                </button>
-              ) : (
-                <>
-                  <div className="input-grid">
-                    <label className="input-group">
-                      <span>Instagram App ID</span>
-                      <input
-                        value={form.app_id}
-                        onChange={(event) => setForm((prev) => ({ ...prev, app_id: event.target.value }))}
-                        placeholder="1234567890"
-                      />
-                    </label>
-                    <label className="input-group">
-                      <span>Instagram App Secret</span>
-                      <input
-                        type="password"
-                        value={form.app_secret}
-                        onChange={(event) =>
-                          setForm((prev) => ({ ...prev, app_secret: event.target.value }))
-                        }
-                        placeholder={config?.has_app_secret ? 'Saved. Enter only to replace.' : 'App secret'}
-                      />
-                    </label>
-                  </div>
-
-                  <div className="callback-box">
-                    <div>
-                      <span>OAuth Callback URL</span>
-                      <strong>{config?.redirect_uri}</strong>
-                    </div>
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={copyCallback}>
-                      <i className="fa-solid fa-copy" /> Copy
-                    </button>
-                  </div>
-
-                  <div className="form-actions">
-                    <button type="submit" className="btn btn-primary" disabled={saving || !form.app_id.trim()}>
-                      <i className={`fa-solid ${saving ? 'fa-spinner fa-spin' : 'fa-floppy-disk'}`} />
-                      {saving ? 'Saving…' : 'Save override'}
-                    </button>
-                  </div>
-                </>
-              )}
-            </section>
-          </form>
         </div>
       )}
     </>
