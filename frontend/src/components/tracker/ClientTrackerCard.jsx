@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import api from '../../api'
+import HighQualityVideo from '../HighQualityVideo'
 import TrackerAudioPlayer from './TrackerAudioPlayer'
 import TrackerPublishVideo from './TrackerPublishVideo'
 import TrackerYtMetadata from './TrackerYtMetadata'
@@ -308,12 +309,9 @@ export default function ClientTrackerCard({ card, weekContext }) {
 
       {open && (action === 'review' || action === 'publish') && videoSrc ? (
         <div className="tracker-video-stage" ref={frameRef}>
-          <video
+          <HighQualityVideo
             ref={videoRef}
             src={videoSrc}
-            controls
-            playsInline
-            preload="metadata"
             onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime || 0)}
           />
           <button type="button" className="btn btn-secondary btn-sm" onClick={() => frameRef.current?.requestFullscreen?.()}>

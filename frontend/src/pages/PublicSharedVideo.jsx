@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
+import HighQualityVideo from '../components/HighQualityVideo'
 import PlugMark from '../plug/components/PlugMark'
 
 function formatClock(seconds) {
@@ -101,12 +102,9 @@ export default function PublicSharedVideo() {
             <h1>{payload.title || 'Video review'}</h1>
             {videoSrc ? (
               <div className="public-share-stage">
-                <video
+                <HighQualityVideo
                   ref={videoRef}
                   src={videoSrc}
-                  controls
-                  playsInline
-                  preload="metadata"
                   onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime || 0)}
                 />
               </div>

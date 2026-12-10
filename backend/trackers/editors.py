@@ -87,7 +87,8 @@ def _snap_hours(value, fallback: float = 1) -> float:
 
 def _hours_int(raw, fallback: float = 1) -> float:
     try:
-        return _snap_hours(str(raw).strip(), fallback)
+        cleaned = re.sub(r"h\s*$", "", str(raw).strip(), flags=re.I)
+        return _snap_hours(cleaned, fallback)
     except (TypeError, ValueError):
         return _snap_hours(fallback)
 
@@ -229,21 +230,31 @@ def ensure_editor_sections(
     editor_field["label"] = EDITOR_FIELD_LABEL
     if chosen:
         editor_field["value"] = chosen
-    preset = {
-        LONG_HOURS_FIELD_ID: long_hours if long_hours not in (None, "") else hours_from_sections(rows, "long_video", fallback),
-        SHORT_HOURS_FIELD_ID: short_hours if short_hours not in (None, "") else hours_from_sections(rows, "short", fallback),
-    }
-    if project:
-        if project.get("long_video_hours") not in (None, "") and long_hours in (None, ""):
-            preset[LONG_HOURS_FIELD_ID] = project.get("long_video_hours")
-        if project.get("short_video_hours") not in (None, "") and short_hours in (None, ""):
-            preset[SHORT_HOURS_FIELD_ID] = project.get("short_video_hours")
     pinned = [editor_field]
+    explicit = {
+        LONG_HOURS_FIELD_ID: long_hours,
+        SHORT_HOURS_FIELD_ID: short_hours,
+    }
+    project_hours = {
+        LONG_HOURS_FIELD_ID: (project or {}).get("long_video_hours"),
+        SHORT_HOURS_FIELD_ID: (project or {}).get("short_video_hours"),
+    }
     for field_id, field_label, _kind in HOUR_FIELDS:
         field = hour_fields.get(field_id) or {"id": field_id, "label": field_label, "value": ""}
         field["id"] = field_id
         field["label"] = field_label
-        hours = _hours_int(preset.get(field_id, field.get("value")), fallback)
+        # Prefer: explicit patch arg → existing section value → project defaults → fallback.
+        # Never let stale project.*_video_hours overwrite a value already on the section
+        # (that was reverting doctor-reference hour edits on every save).
+        field_value = str(field.get("value") or "").strip()
+        if explicit[field_id] not in (None, ""):
+            hours = _hours_int(explicit[field_id], fallback)
+        elif field_value:
+            hours = _hours_int(field_value, fallback)
+        elif project_hours[field_id] not in (None, ""):
+            hours = _hours_int(project_hours[field_id], fallback)
+        else:
+            hours = _hours_int(fallback, fallback)
         field["value"] = str(int(hours) if hours == int(hours) else hours)
         pinned.append(field)
     video["fields"] = [*pinned, *kept]
