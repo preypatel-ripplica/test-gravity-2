@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
 import api from '../api'
 import Breadcrumbs from '../components/Breadcrumbs'
@@ -19,23 +19,38 @@ export default function ClientDoctorReference() {
   const [activeId, setActiveId] = useState(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const sectionsRef = useRef([])
+  const activeIdRef = useRef(null)
+  const saveSeqRef = useRef(0)
 
   const activeSection = sections.find((section) => section.id === activeId) || sections[0] || null
+
+  useEffect(() => {
+    sectionsRef.current = sections
+  }, [sections])
+
+  useEffect(() => {
+    activeIdRef.current = activeId
+  }, [activeId])
 
   const persist = useCallback(
     async (nextSections) => {
       if (!token || !clientId) return
+      const seq = ++saveSeqRef.current
       setSaving(true)
       try {
         const data = await api.saveDoctorReference(token, clientId, nextSections)
-        const saved = data?.reference?.sections || nextSections
+        const saved = data?.reference?.sections || data?.sections || nextSections
+        // Ignore stale responses from older in-flight saves (rapid hour stepper clicks).
+        if (seq !== saveSeqRef.current) return saved
+        sectionsRef.current = saved
         setSections(saved)
         return saved
       } catch (err) {
-        toast(err.message, 'error')
+        if (seq === saveSeqRef.current) toast(err.message, 'error')
         return null
       } finally {
-        setSaving(false)
+        if (seq === saveSeqRef.current) setSaving(false)
       }
     },
     [token, clientId, toast],
@@ -71,19 +86,21 @@ export default function ClientDoctorReference() {
   }, [token, clientId, toast])
 
   function patchSections(mutator) {
-    const next = mutator(sections.map((section) => ({
+    const next = mutator(sectionsRef.current.map((section) => ({
       ...section,
       fields: [...(section.fields || [])],
     })))
+    sectionsRef.current = next
     setSections(next)
     persist(next)
     return next
   }
 
   function handleSaveField(updated) {
+    const targetId = activeIdRef.current || activeSection?.id
     patchSections((current) =>
       current.map((section) => {
-        if (section.id !== activeSection?.id) return section
+        if (section.id !== targetId) return section
         return {
           ...section,
           fields: (section.fields || []).map((field) =>
@@ -95,9 +112,10 @@ export default function ClientDoctorReference() {
   }
 
   function handleDeleteField(fieldId) {
+    const targetId = activeIdRef.current || activeSection?.id
     patchSections((current) =>
       current.map((section) => {
-        if (section.id !== activeSection?.id) return section
+        if (section.id !== targetId) return section
         return {
           ...section,
           fields: (section.fields || []).filter((field) => field.id !== fieldId),
@@ -107,10 +125,11 @@ export default function ClientDoctorReference() {
   }
 
   function handleAddField(label) {
-    if (!activeSection) return
+    const targetId = activeIdRef.current || activeSection?.id
+    if (!targetId) return
     patchSections((current) =>
       current.map((section) => {
-        if (section.id !== activeSection.id) return section
+        if (section.id !== targetId) return section
         return {
           ...section,
           fields: [

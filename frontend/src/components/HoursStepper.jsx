@@ -1,8 +1,10 @@
 import { useEffect, useRef } from 'react'
 
 function snapHours(raw, fallback = 1) {
-  const parsed = Number(raw)
-  const value = Number.isFinite(parsed) ? parsed : Number(fallback) || 1
+  const cleaned = String(raw ?? '').replace(/h\s*$/i, '').trim()
+  const parsed = Number(cleaned)
+  const fallbackParsed = Number(String(fallback ?? '').replace(/h\s*$/i, '').trim())
+  const value = Number.isFinite(parsed) ? parsed : (Number.isFinite(fallbackParsed) ? fallbackParsed : 1)
   return Math.min(12, Math.max(0.5, Math.round(value * 2) / 2))
 }
 
