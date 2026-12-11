@@ -52,6 +52,7 @@ export default function PublicSharedVideo() {
   }, [token])
 
   const videoSrc = String(payload?.video_url || '').trim()
+  const transferFailed = payload?.status === 'failed' || payload?.status === 'cancelled'
   const preparing = Boolean(payload) && !videoSrc && (payload.status === 'transferring' || payload.status === 'pending')
   const transferPercent = Math.max(0, Math.min(100, Number(payload?.transfer_percent || 0)))
 
@@ -113,10 +114,10 @@ export default function PublicSharedVideo() {
                 <div className="public-share-preparing-card">
                   <div className="public-share-preparing-spinner" aria-hidden="true" />
                   <h2>
-                    {payload.status === 'failed' ? 'Video not ready' : 'Video is being prepared'}
+                    {transferFailed ? 'Video not ready' : 'Video is being prepared'}
                   </h2>
                   <p>
-                    {payload.status === 'failed'
+                    {transferFailed
                       ? 'This video failed to copy into Plug. Ask the team to paste the Drive link again.'
                       : 'You can keep this tab open — it will start playing automatically when the copy finishes.'}
                   </p>

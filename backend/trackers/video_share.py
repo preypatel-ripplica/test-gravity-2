@@ -4,14 +4,29 @@ from __future__ import annotations
 
 import secrets
 from datetime import datetime, timezone
+from typing import Any
 
 from backend.main.config import FRONTEND_URL
 from backend.main.db import video_share_links_col, weekly_trackers_col
 from backend.tg.services.drive_to_gcs import is_drive_url
 
+# Background Drive→GCS workers are daemon threads; if the API process restarts
+# (or the worker dies) the card can sit on "transferring" forever. Expire those.
+TRANSFER_STALE_AFTER_SEC = 10 * 60
+
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def playable_video_url(value: str | None) -> str:
@@ -26,6 +41,52 @@ def playable_video_url(value: str | None) -> str:
 def public_share_url(token: str) -> str:
     base = str(FRONTEND_URL or "").rstrip("/") or "https://plugai.ripplica.com"
     return f"{base}/share/v/{token}"
+
+
+def transfer_heartbeat_at(assets: dict | None) -> datetime | None:
+    assets = assets if isinstance(assets, dict) else {}
+    for key in ("video_transfer_updated_at", "video_transfer_started_at"):
+        parsed = _parse_iso(assets.get(key))
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def is_transfer_stale(assets: dict | None, *, now: datetime | None = None) -> bool:
+    assets = assets if isinstance(assets, dict) else {}
+    if str(assets.get("video_transfer_status") or "").strip() != "transferring":
+        return False
+    beat = transfer_heartbeat_at(assets)
+    if beat is None:
+        # Legacy stuck rows with no heartbeat — treat as dead so staff can retry.
+        return True
+    current = now or datetime.now(timezone.utc)
+    if beat.tzinfo is None:
+        beat = beat.replace(tzinfo=timezone.utc)
+    return (current - beat).total_seconds() >= TRANSFER_STALE_AFTER_SEC
+
+
+def fail_stale_transfer(
+    assets: dict | None,
+    *,
+    error: str = "Drive copy stalled — paste the link again or upload the file",
+) -> dict:
+    next_assets = dict(assets or {})
+    next_assets["video_transfer_status"] = "failed"
+    next_assets["video_transfer_error"] = str(error or "")[:500]
+    next_assets["video_transfer_updated_at"] = _now_iso()
+    return next_assets
+
+
+def reconcile_card_transfer(card: dict | None) -> bool:
+    """Mark a stuck transferring card as failed. Returns True if the card changed."""
+    if not isinstance(card, dict):
+        return False
+    assets = dict(card.get("assets") or {})
+    if not is_transfer_stale(assets):
+        return False
+    card["assets"] = fail_stale_transfer(assets)
+    return True
 
 
 def ensure_share_link(

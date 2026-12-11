@@ -35,11 +35,13 @@ from backend.main.db import (
 )
 from backend.trackers.video_share import (
     ensure_share_link,
+    fail_stale_transfer,
     get_share_by_token,
     load_share_card,
     mark_card_public_share,
     playable_video_url,
     public_share_url,
+    reconcile_card_transfer,
     sync_share_video_url,
 )
 from backend.main.main_crudl import find_project, project_list
@@ -1325,6 +1327,25 @@ class CustomSaveBody(BaseModel):
 # --- weekly endpoints ---
 
 
+def _persist_reconciled_transfers(doc: dict) -> dict:
+    """Expire dead Drive copies so the UI unlocks for retry."""
+    if not isinstance(doc, dict):
+        return doc
+    cards = list(doc.get("cards") or [])
+    changed = False
+    next_cards = []
+    for card in cards:
+        row = dict(card) if isinstance(card, dict) else card
+        if isinstance(row, dict) and reconcile_card_transfer(row):
+            changed = True
+        next_cards.append(row)
+    if not changed:
+        return doc
+    doc = {**doc, "cards": next_cards, "updated_at": _now_iso()}
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+    return doc
+
+
 @router.post("/weekly.tracker.get")
 def weekly_tracker_get(body: WeeklyGetBody, auth: dict = Depends(current_user)):
     project_id = _pid(body)
@@ -1334,6 +1355,7 @@ def weekly_tracker_get(body: WeeklyGetBody, auth: dict = Depends(current_user)):
     doc = _ensure_week(
         project_id, body.year, body.month, body.week, auth.get("email") or auth["user_id"]
     )
+    doc = _persist_reconciled_transfers(doc)
     doc = _filter_week_for_domains(
         _filter_week_for_editor(doc, auth), auth, project_id
     )
@@ -2328,15 +2350,20 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
     if not (is_drive_url(drive_url) or playable_video_url(drive_url)):
         raise HTTPException(400, "Use a Google Drive or direct video URL")
 
+    transfer_id = uuid.uuid4().hex
+    started_at = _now_iso()
     assets = dict(card.get("assets") or {})
     assets["video_source_url"] = drive_url
     # Clear the previous playable cut so Copy link / public page follow this paste.
     assets["video_url"] = drive_url
     assets["video_transfer_status"] = "transferring"
-    assets["video_transfer_percent"] = 0
+    assets["video_transfer_percent"] = 1
     assets["video_transfer_error"] = ""
     assets["video_transfer_ms"] = 0
     assets["video_transfer_method"] = ""
+    assets["video_transfer_id"] = transfer_id
+    assets["video_transfer_started_at"] = started_at
+    assets["video_transfer_updated_at"] = started_at
     card["assets"] = assets
     link = ensure_share_link(
         project_id=project_id,
@@ -2360,21 +2387,42 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
     year, month, week = body.year, body.month, body.week
     last_pct = {"value": -1}
 
+    def _still_current(fresh_assets: dict) -> bool:
+        return (
+            str(fresh_assets.get("video_transfer_id") or "") == transfer_id
+            and str(fresh_assets.get("video_transfer_status") or "") == "transferring"
+        )
+
     def on_progress(percent: int) -> None:
         # Hold UI at 99 until the worker marks ready after GCS compose.
-        pct = max(0, min(99, int(percent)))
+        pct = max(1, min(99, int(percent)))
         if pct == last_pct["value"]:
             return
         last_pct["value"] = pct
+        fresh = weekly_trackers_col().find_one({"id": doc_id}, {"cards.id": 1, "cards.assets": 1})
+        if not fresh:
+            return
+        target = next(
+            (row for row in (fresh.get("cards") or []) if isinstance(row, dict) and str(row.get("id")) == card_id),
+            None,
+        )
+        if not target or not _still_current(dict(target.get("assets") or {})):
+            return
         _patch_card_assets(
             doc_id=doc_id,
             card_id=card_id,
-            asset_updates={"video_transfer_percent": pct, "video_transfer_status": "transferring"},
+            asset_updates={
+                "video_transfer_percent": pct,
+                "video_transfer_status": "transferring",
+                "video_transfer_updated_at": _now_iso(),
+            },
         )
 
     def worker() -> None:
         stage_token = _bind_project_stages(project_id)
         try:
+            # Heartbeat immediately so long metadata lookups don't look frozen at 0%.
+            on_progress(1)
             result = transfer_drive_url_to_gcs(drive_url, on_progress=on_progress)
             public_url = str(result.get("url") or "")
             if not playable_video_url(public_url):
@@ -2390,8 +2438,11 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
             )
             if not target:
                 return
-            prev = dict(target)
             assets_ready = dict(target.get("assets") or {})
+            if not _still_current(assets_ready):
+                print(f"[tracker] drive ingest ignored stale worker card={card_id}", flush=True)
+                return
+            prev = dict(target)
             assets_ready["video_url"] = public_url
             assets_ready["video_source_url"] = (
                 drive_url if is_drive_url(drive_url) else str(assets_ready.get("video_source_url") or "")
@@ -2401,6 +2452,7 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
             assets_ready["video_transfer_error"] = ""
             assets_ready["video_transfer_ms"] = int(result.get("elapsed_ms") or 0)
             assets_ready["video_transfer_method"] = str(result.get("method") or "")
+            assets_ready["video_transfer_updated_at"] = _now_iso()
             target["assets"] = assets_ready
             ready_link = ensure_share_link(
                 project_id=project_id,
@@ -2439,16 +2491,27 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001
-            _patch_card_assets(
-                doc_id=doc_id,
-                card_id=card_id,
-                asset_updates={
-                    "video_transfer_status": "failed",
-                    "video_transfer_error": str(exc)[:500],
-                    "video_url": drive_url if is_drive_url(drive_url) else drive_url,
-                },
-                actor=actor,
+            fresh = weekly_trackers_col().find_one({"id": doc_id}, {"cards.id": 1, "cards.assets": 1})
+            target = next(
+                (
+                    row
+                    for row in ((fresh or {}).get("cards") or [])
+                    if isinstance(row, dict) and str(row.get("id")) == card_id
+                ),
+                None,
             )
+            if target and _still_current(dict(target.get("assets") or {})):
+                _patch_card_assets(
+                    doc_id=doc_id,
+                    card_id=card_id,
+                    asset_updates={
+                        "video_transfer_status": "failed",
+                        "video_transfer_error": str(exc)[:500],
+                        "video_transfer_updated_at": _now_iso(),
+                        "video_url": drive_url,
+                    },
+                    actor=actor,
+                )
             print(f"[tracker] drive ingest failed: {exc}", flush=True)
         finally:
             _stage_orders.reset(stage_token)
@@ -2470,6 +2533,45 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
         "video_url": "",
     }
     return response
+
+
+@router.post("/weekly.tracker.video.transfer.cancel")
+@_with_project_stages
+def weekly_tracker_video_transfer_cancel(body: VideoShareBody, auth: dict = Depends(current_user)):
+    """Unlock a stuck or in-progress Drive copy so staff can paste/upload again."""
+    project_id = _pid(body)
+    actor, languages, doc, cards, card = _tracker_video_card(
+        auth, project_id, body.year, body.month, body.week, body.card_id
+    )
+    previous = dict(card)
+    assets = dict(card.get("assets") or {})
+    status = str(assets.get("video_transfer_status") or "").strip()
+    if status not in {"transferring", "failed", "pending"}:
+        raise HTTPException(400, "No Drive copy is in progress for this card")
+    source = str(assets.get("video_source_url") or assets.get("video_url") or "").strip()
+    assets = fail_stale_transfer(
+        assets,
+        error="Drive copy cancelled — paste the link again or upload the file",
+    )
+    assets["video_transfer_status"] = "cancelled"
+    assets["video_transfer_id"] = ""
+    if source:
+        assets["video_url"] = source
+    card["assets"] = assets
+    apply_card_history(previous, card, by=actor)
+    card["history"] = merge_history(
+        card.get("history"),
+        [history_event("asset", "Cancelled Drive copy")],
+        by=actor,
+    )
+    doc["cards"] = cards
+    doc["updated_at"] = _now_iso()
+    doc["updated_by"] = actor
+    weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
+    return _weekly_response(
+        _filter_week_for_domains(_filter_week_for_editor(doc, auth), auth, project_id),
+        languages,
+    )
 
 
 @router.post("/weekly.tracker.video.share")
@@ -2519,10 +2621,19 @@ def public_shared_video(token: str):
     doc, card = load_share_card(link)
     if not card:
         raise HTTPException(404, "This video is no longer available")
+    if reconcile_card_transfer(card) and doc:
+        cards = list(doc.get("cards") or [])
+        for index, row in enumerate(cards):
+            if isinstance(row, dict) and str(row.get("id")) == str(card.get("id")):
+                cards[index] = card
+                break
+        doc["cards"] = cards
+        doc["updated_at"] = _now_iso()
+        weekly_trackers_col().replace_one({"id": doc["id"]}, doc, upsert=True)
     assets = card.get("assets") if isinstance(card.get("assets"), dict) else {}
     transfer_status = str(assets.get("video_transfer_status") or link.get("status") or "").strip()
     # While a new cut is copying, never fall back to a previous GCS URL on the share row.
-    if transfer_status in {"transferring", "pending", "failed"}:
+    if transfer_status in {"transferring", "pending", "failed", "cancelled"}:
         video_url = ""
     else:
         video_url = playable_video_url(assets.get("video_url")) or playable_video_url(link.get("video_url"))

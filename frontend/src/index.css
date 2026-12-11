@@ -5684,9 +5684,61 @@ a.plan-item-link {
     margin: 0;
 }
 
-.tracker-asset-row.is-editing,
+.tracker-asset-row.is-editing {
+    grid-template-columns: 180px minmax(0, 1fr) auto auto;
+}
+
 .tracker-asset-row.is-video {
-    grid-template-columns: 180px minmax(0, 1fr) auto;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 12px;
+}
+
+.tracker-video-block {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+    width: 100%;
+}
+
+.tracker-video-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.tracker-video-file {
+    display: block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-style: normal;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.tracker-video-actions {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+}
+
+@media (max-width: 900px) {
+    .tracker-video-actions {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.tracker-video-actions .btn {
+    width: 100%;
+    min-height: 36px;
+    padding: 8px 12px;
 }
 
 .tracker-voice-block .tracker-asset-row {

@@ -1144,6 +1144,18 @@ export function livePostsAfterDestChange(previous, nextCard, now = '') {
   return live
 }
 
+/** Plug public review URL only — never raw Drive or GCS storage links. */
+export function templateReviewLink(card) {
+  const share = String(card?.assets?.public_share_url || '').trim()
+  if (share && /\/share\/v\//i.test(share)) return share
+  const token = String(card?.assets?.public_share_token || '').trim()
+  if (!token) return ''
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/share/v/${encodeURIComponent(token)}`
+  }
+  return `https://plugai.ripplica.com/share/v/${encodeURIComponent(token)}`
+}
+
 export function templateMessage(card, clientName) {
   const kind = templateKind(card)
   if (!kind) return ''
@@ -1156,8 +1168,8 @@ export function templateMessage(card, clientName) {
   }
   if (kind === 'video') {
     lines.push(topic ? `Your video for "${topic}" is ready.` : 'Your video is ready.')
-    const videoUrl = String(card?.assets?.video_url || '').trim()
-    if (videoUrl) lines.push(videoUrl)
+    const reviewUrl = templateReviewLink(card)
+    if (reviewUrl) lines.push(reviewUrl)
     return lines.join('\n')
   }
   if (card?.type === 'blog') {

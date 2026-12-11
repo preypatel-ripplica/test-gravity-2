@@ -1298,6 +1298,17 @@ export const api = {
         drive_url: fields.driveUrl,
       },
     }),
+  cancelTrackerDriveTransfer: (token, fields) =>
+    apiFetch('/weekly.tracker.video.transfer.cancel', {
+      token,
+      body: {
+        client_id: fields.clientId,
+        year: fields.year,
+        month: fields.month,
+        week: fields.week,
+        card_id: fields.cardId,
+      },
+    }),
   getPublicSharedVideo: (shareToken) =>
     fetch(url(`/share/video/${encodeURIComponent(shareToken)}`)).then(async (response) => {
       if (!response.ok) throw new Error(await parseError(response))
