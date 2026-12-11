@@ -31,6 +31,7 @@ import {
   sectionForStage,
   stageCheckpointDone,
   stageList,
+  plugPublicShareUrl,
   templateKind,
   templateMessage,
 } from './trackerUtils'
@@ -104,7 +105,10 @@ function VideoAssetRow({ card, value, onSave, weekContext }) {
   const [copied, setCopied] = useState(false)
   const fileRef = useRef(null)
   const { token, clientId, year, month, week, toast, onWeekUpdate, reloadWeek } = weekContext || {}
-  const shareUrl = String(card.assets?.public_share_url || '').trim()
+  const shareUrl = plugPublicShareUrl({
+    shareUrl: card.assets?.public_share_url,
+    token: card.assets?.public_share_token,
+  })
   const transferStatus = String(card.assets?.video_transfer_status || '').trim()
   const transferPercent = Math.max(0, Math.min(100, Number(card.assets?.video_transfer_percent || 0)))
   const transferMs = Number(card.assets?.video_transfer_ms || 0)
@@ -191,7 +195,10 @@ function VideoAssetRow({ card, value, onSave, weekContext }) {
             clientId, year, month, week, cardId: card.id,
           })
           onWeekUpdate?.(result)
-          link = String(result.share_url || '').trim()
+          link = plugPublicShareUrl({
+            shareUrl: result.share_url,
+            token: result.share_token || card.assets?.public_share_token,
+          })
         }
       } catch (err) {
         toast(err.message, 'error')
@@ -201,6 +208,10 @@ function VideoAssetRow({ card, value, onSave, weekContext }) {
         setSharing(false)
       }
     }
+    link = plugPublicShareUrl({
+      shareUrl: link,
+      token: card.assets?.public_share_token,
+    })
     if (!link) {
       toast('Public link is not ready yet', 'error')
       return
@@ -223,7 +234,10 @@ function VideoAssetRow({ card, value, onSave, weekContext }) {
         clientId, year, month, week, cardId: card.id,
       })
       onWeekUpdate?.(result)
-      const link = String(result.share_url || '').trim()
+      const link = plugPublicShareUrl({
+        shareUrl: result.share_url,
+        token: result.share_token || card.assets?.public_share_token,
+      })
       if (link) {
         try {
           await navigator.clipboard.writeText(link)
