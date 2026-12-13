@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api } from '../api'
-import HighQualityVideo from '../components/HighQualityVideo'
+import ReviewVideoPlayer from '../components/ReviewVideoPlayer'
 import PlugMark from '../plug/components/PlugMark'
 
 function formatClock(seconds) {
@@ -103,7 +103,7 @@ export default function PublicSharedVideo() {
             <h1>{payload.title || 'Video review'}</h1>
             {videoSrc ? (
               <div className="public-share-stage">
-                <HighQualityVideo
+                <ReviewVideoPlayer
                   ref={videoRef}
                   src={videoSrc}
                   onTimeUpdate={(event) => setPlayhead(event.currentTarget.currentTime || 0)}
@@ -143,7 +143,15 @@ export default function PublicSharedVideo() {
             )}
 
             <section className="public-share-comments">
-              <h2>Comments</h2>
+              <div className="public-share-comments-head">
+                <h2>Comments</h2>
+                {videoSrc ? (
+                  <a className="public-share-download" href={videoSrc} target="_blank" rel="noreferrer" download>
+                    <i className="fa-solid fa-arrow-down" aria-hidden="true" />
+                    Download
+                  </a>
+                ) : null}
+              </div>
               <ul className="client-review-list">
                 {comments.length === 0 ? <li className="tracker-hint">No comments yet.</li> : null}
                 {comments.map((row) => (

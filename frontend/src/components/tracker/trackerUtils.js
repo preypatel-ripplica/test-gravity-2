@@ -1144,16 +1144,24 @@ export function livePostsAfterDestChange(previous, nextCard, now = '') {
   return live
 }
 
+export const PLUG_PUBLIC_ORIGIN = 'https://plugai.ripplica.com'
+
+/** Doctor-facing Plug review URL. Never localhost, Drive, or GCS. */
+export function plugPublicShareUrl({ shareUrl = '', token = '' } = {}) {
+  const stored = String(shareUrl || '').trim()
+  const match = stored.match(/\/share\/v\/([^/?#]+)/i)
+  const fromStored = match ? decodeURIComponent(match[1]) : ''
+  const t = String(token || '').trim() || fromStored
+  if (!t) return ''
+  return `${PLUG_PUBLIC_ORIGIN}/share/v/${encodeURIComponent(t)}`
+}
+
 /** Plug public review URL only — never raw Drive or GCS storage links. */
 export function templateReviewLink(card) {
-  const share = String(card?.assets?.public_share_url || '').trim()
-  if (share && /\/share\/v\//i.test(share)) return share
-  const token = String(card?.assets?.public_share_token || '').trim()
-  if (!token) return ''
-  if (typeof window !== 'undefined' && window.location?.origin) {
-    return `${window.location.origin}/share/v/${encodeURIComponent(token)}`
-  }
-  return `https://plugai.ripplica.com/share/v/${encodeURIComponent(token)}`
+  return plugPublicShareUrl({
+    shareUrl: card?.assets?.public_share_url,
+    token: card?.assets?.public_share_token,
+  })
 }
 
 export function templateMessage(card, clientName) {

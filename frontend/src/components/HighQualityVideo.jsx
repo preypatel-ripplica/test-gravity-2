@@ -28,11 +28,15 @@ const HighQualityVideo = forwardRef(function HighQualityVideo(
     if (!video || !src) return undefined
 
     // Force a full media load so review playback is not stuck on a sparse buffer.
+    // Skip load() when the file is already buffering — Safari's native overlay
+    // can stick dimmed if we restart the element on every hover/src tick.
     video.preload = 'auto'
-    try {
-      video.load()
-    } catch {
-      /* ignore */
+    if (video.readyState < 2) {
+      try {
+        video.load()
+      } catch {
+        /* ignore */
+      }
     }
 
     // Prefer the highest available video track when the browser exposes multiple.

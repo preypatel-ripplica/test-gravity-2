@@ -40,4 +40,7 @@ def test_drive_url_detection_and_playable_filter():
 
 
 def test_public_share_url_shape():
-    assert public_share_url("tok_123").endswith("/share/v/tok_123")
+    url = public_share_url("tok_123")
+    assert url.endswith("/share/v/tok_123")
+    assert "localhost" not in url
+    assert url.startswith("https://plugai.ripplica.com/")
