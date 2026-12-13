@@ -13578,7 +13578,6 @@ a:hover .all-tracker-open-tab {
 
 .public-share-stage {
     background: #111;
-    overflow: hidden;
 }
 
 .public-share-stage video {
@@ -13586,12 +13585,159 @@ a:hover .all-tracker-open-tab {
     width: 100%;
     max-height: min(70vh, 640px);
     background: #000;
+    object-fit: contain;
+}
+
+.public-share-stage video::-webkit-media-controls {
+    display: none !important;
+}
+
+.review-player {
+    position: relative;
+    background: #000;
+}
+
+.review-player-bigplay {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 2;
+    width: 64px;
+    height: 64px;
+    margin: -32px 0 0 -32px;
+    border: none;
+    border-radius: 50%;
+    background: rgba(232, 93, 4, 0.94);
+    color: #fff;
+    cursor: pointer;
+}
+
+.review-player-bigplay i {
+    margin-left: 3px;
+    font-size: 22px;
+}
+
+.review-player-bar {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px 12px;
+    background: linear-gradient(transparent, rgba(0, 0, 0, 0.72));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.18s ease;
+}
+
+.review-player.is-chrome .review-player-bar,
+.review-player:not(.is-playing) .review-player-bar {
+    opacity: 1;
+    pointer-events: auto;
+}
+
+.review-player-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    background: transparent;
+    color: #fff;
+    cursor: pointer;
+    flex: none;
+}
+
+.review-player-time {
+    color: #fff;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    min-width: 36px;
+}
+
+.review-player-seek {
+    flex: 1;
+    min-width: 0;
+    height: 6px;
+    margin: 0;
+    appearance: none;
+    background: linear-gradient(#e85d04, #e85d04) 0 / var(--review-progress, 0%) 100% no-repeat, rgba(255, 255, 255, 0.28);
+    outline: none;
+    cursor: pointer;
+}
+
+.review-player-seek::-webkit-slider-thumb {
+    appearance: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #fff;
+}
+
+.review-player-seek::-moz-range-thumb {
+    width: 12px;
+    height: 12px;
+    border: none;
+    border-radius: 50%;
+    background: #fff;
+}
+
+.review-player:fullscreen,
+.review-player:-webkit-full-screen {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+}
+
+.review-player:fullscreen video,
+.review-player:-webkit-full-screen video {
+    max-height: 100vh;
 }
 
 .public-share-comments {
     display: flex;
     flex-direction: column;
     gap: 12px;
+}
+
+.public-share-comments-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.public-share-comments-head h2 {
+    margin: 0;
+}
+
+.public-share-download {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    padding: 8px 14px;
+    border: 1px solid #d6d3d1;
+    background: #fff;
+    color: #1c1917;
+    text-decoration: none;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.public-share-download i {
+    font-size: 11px;
+}
+
+.public-share-download:hover,
+.public-share-download:focus-visible {
+    border-color: #e85d04;
+    color: #c2410c;
 }
 
 .public-share-form {
@@ -13655,6 +13801,14 @@ a:hover .all-tracker-open-tab {
 }
 
 @media (max-width: 720px) {
+    .public-share-page {
+        padding: 20px 16px 48px;
+    }
+
+    .public-share-main h1 {
+        font-size: 1.6rem;
+    }
+
     .public-share-form {
         grid-template-columns: 1fr;
     }
