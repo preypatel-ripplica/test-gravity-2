@@ -38,9 +38,20 @@ def playable_video_url(value: str | None) -> str:
     return url
 
 
+PLUG_PUBLIC_ORIGIN = "https://plugai.ripplica.com"
+
+
+def public_share_origin() -> str:
+    """Doctor-facing links must never be localhost (local .env shares prod Mongo)."""
+    base = str(FRONTEND_URL or "").rstrip("/")
+    low = base.lower()
+    if not base or "localhost" in low or "127.0.0.1" in low:
+        return PLUG_PUBLIC_ORIGIN
+    return base
+
+
 def public_share_url(token: str) -> str:
-    base = str(FRONTEND_URL or "").rstrip("/") or "https://plugai.ripplica.com"
-    return f"{base}/share/v/{token}"
+    return f"{public_share_origin()}/share/v/{token}"
 
 
 def transfer_heartbeat_at(assets: dict | None) -> datetime | None:
