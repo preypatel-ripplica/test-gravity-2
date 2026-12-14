@@ -74,6 +74,10 @@ def test_creator_is_selectable_and_skips_trends_and_mapping():
     assert creator.stages("blog")[-1]["label"] == "Link shared with creator"
     assert creator.capabilities()["ui"]["audience_noun"] == "creator"
     doctor = get_profession({"profession": "doctor"})
+    assert doctor.stages("long_video")[-1] == {
+        "id": "link_shared_with_doctor",
+        "label": "Link shared with doctor",
+    }
     assert [row["id"] for row in doctor.stages("long_video")][-1] == "link_shared_with_doctor"
     assert "audio_generated" in [row["id"] for row in doctor.stages("long_video")]
     blog_ids = [row["id"] for row in doctor.stages("blog")]

@@ -9,6 +9,12 @@ from __future__ import annotations
 from pathlib import Path
 
 
+def link_shared_label(noun: str | None) -> str:
+    """Last tracker step. The word in the label follows the profession."""
+    name = str(noun or "").strip() or "client"
+    return f"Link shared with {name}"
+
+
 class Profession:
     key = ""
     prompts_dir: Path | None = None
@@ -123,6 +129,7 @@ class Profession:
     def stages(self, card_type: str) -> list[dict]:
         """Default checkpoint list. Doctor overrides this with today's stages."""
         noun = self.audience_noun or "client"
+        shared = {"id": "link_shared_with_client", "label": link_shared_label(noun)}
         if card_type in ("long_video", "short"):
             return [
                 {"id": "planned", "label": "Planned"},
@@ -130,7 +137,7 @@ class Profession:
                 {"id": "video_edited", "label": "Video edited"},
                 {"id": "yt_metadata_generated", "label": "Metadata generated"},
                 {"id": "posted", "label": "Posted"},
-                {"id": "link_shared_with_client", "label": f"Link shared with {noun}"},
+                shared,
             ]
         if card_type == "static_post":
             rows = [
@@ -150,5 +157,5 @@ class Profession:
                 {"id": "planned", "label": "Planned"},
                 {"id": "published", "label": "Published"},
             ]
-        rows.append({"id": "link_shared_with_client", "label": f"Link shared with {noun}"})
+        rows.append({"id": "link_shared_with_client", "label": link_shared_label(noun)})
         return rows
