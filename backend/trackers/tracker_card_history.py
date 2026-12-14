@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 from backend.trackers.tracker_settings import MARKING_DID_NOT_TRACK, is_did_not_track, normalize_marking
-from backend.tg.services.tracker_sheet import STAGE_LABELS, TYPE_LABELS
+from backend.tg.services.tracker_sheet import TYPE_LABELS, stage_label
 
 HISTORY_CAP = 200
 COALESCE_SECONDS = 180
@@ -62,7 +62,14 @@ def _parse_at(value) -> datetime | None:
 
 def _stage_label(stage_id: str) -> str:
     key = _clean_text(stage_id) or "planned"
-    return STAGE_LABELS.get(key, key.replace("_", " ").title())
+    noun = ""
+    try:
+        from backend.trackers.crudl import _audience_noun
+
+        noun = _audience_noun.get() or ""
+    except Exception:
+        noun = ""
+    return stage_label(key, noun or None)
 
 
 def _type_label(card_type: str) -> str:

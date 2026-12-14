@@ -28,6 +28,22 @@ STAGE_LABELS = {
     "results_discussed": "Results discussed",
 }
 
+LINK_SHARED_STAGE_IDS = {"link_shared_with_doctor", "link_shared_with_client"}
+
+
+def stage_label(stage: str, noun: str | None = None) -> str:
+    """Link-shared text uses the profession word. Other stages keep fixed names."""
+    key = str(stage or "").strip()
+    if key in LINK_SHARED_STAGE_IDS:
+        from backend.tg.professions.base import link_shared_label
+
+        if str(noun or "").strip():
+            return link_shared_label(noun)
+        if key == "link_shared_with_doctor":
+            return link_shared_label("doctor")
+        return link_shared_label("client")
+    return STAGE_LABELS.get(key, key.replace("_", " ").title() if key else "")
+
 
 def weeks_in_month(year: int, month: int) -> list[int]:
     last = monthrange(year, month)[1]
@@ -63,6 +79,7 @@ def flatten_weekly_rows(
     month: int,
     allowed_types: list[str] | None = None,
     skip_weeks: set[int] | None = None,
+    audience_noun: str | None = None,
 ) -> list[dict]:
     rows = []
     allowed = set(allowed_types) if allowed_types is not None else None
@@ -100,9 +117,7 @@ def flatten_weekly_rows(
                         card_type, card_type or "Unknown"
                     ),
                     "stage": stage,
-                    "stage_label": STAGE_LABELS.get(
-                        stage, stage.replace("_", " ").title()
-                    ),
+                    "stage_label": stage_label(stage, audience_noun),
                     "marking": marking,
                     "links": card_links(card),
                 }

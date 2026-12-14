@@ -22,10 +22,11 @@ from backend.tg.database import (
     weekly_tracker_doc_id,
 )
 from backend.trackers.crudl import CARD_TYPE_DOMAIN
+from backend.tg.professions import get_profession
 from backend.tg.services.tracker_sheet import (
-    STAGE_LABELS,
     comments_map,
     flatten_weekly_rows,
+    stage_label,
     week_end_date,
     weeks_in_month,
 )
@@ -218,9 +219,8 @@ def _pending_custom_rows(
     return rows
 
 
-def _stage_label(stage: str) -> str:
-    key = str(stage or "").strip()
-    return STAGE_LABELS.get(key, key.replace("_", " ").title() if key else "")
+def _stage_label(stage: str, noun: str | None = None) -> str:
+    return stage_label(stage, noun)
 
 
 def _in_memory_week_doc(client: dict, year: int, month: int, week: int) -> dict:
@@ -254,9 +254,10 @@ def _weekly_rows_from_doc(
     client_id = client["id"]
     client_name = client.get("name") or "Untitled client"
     skip_weeks = {w for w in weeks_in_month(year, month) if w != week}
+    noun = getattr(get_profession(client), "audience_noun", "") or ""
     rows = []
     for row in flatten_weekly_rows(
-        {week: doc}, year, month, skip_weeks=skip_weeks
+        {week: doc}, year, month, skip_weeks=skip_weeks, audience_noun=noun
     ):
         if types is not None and row.get("content_type") not in types:
             continue
@@ -278,7 +279,7 @@ def _weekly_rows_from_doc(
             )
         else:
             tone = "completed" if done else open_tone
-        status = row.get("stage_label") or _stage_label(stage) or stage
+        status = row.get("stage_label") or _stage_label(stage, noun) or stage
         card_id = str(row.get("card_id") or "").strip()
         href = f"/clients/{client_id}/tracker?year={year}&month={month}&week={week}"
         if card_id:
@@ -425,6 +426,7 @@ def tracker_sheet_weekly(
         body.year,
         body.month,
         skip_weeks=skip_weeks,
+        audience_noun=getattr(get_profession(client), "audience_noun", "") or "",
     )
     comments = list_sheet_comments_for_month(
         body.client_id, body.year, body.month, tracker="weekly"

@@ -119,6 +119,7 @@ STAGES = {
     "paid_ads": ["planned", "posted", "link_shared_with_doctor"],
 }
 _stage_orders: ContextVar[dict | None] = ContextVar("tracker_stage_orders", default=None)
+_audience_noun: ContextVar[str] = ContextVar("tracker_audience_noun", default="")
 LINK_SHARED_STAGES = {"link_shared_with_doctor", "link_shared_with_client"}
 
 
@@ -135,13 +136,21 @@ def _bind_project_stages(project_id: str):
 
     project = projects_col().find_one({"id": project_id}, {"_id": 0, "profession": 1}) or {}
     profession = get_profession(project)
+    noun = str(getattr(profession, "audience_noun", "") or "").strip()
+    noun_token = _audience_noun.set(noun)
     if getattr(profession, "key", "doctor") == "doctor":
-        return _stage_orders.set(None)
+        return _stage_orders.set(None), noun_token
     orders = {
         card_type: [row["id"] for row in profession.stages(card_type)]
         for card_type in ("long_video", "short", "static_post", "blog", "paid_ads")
     }
-    return _stage_orders.set(orders)
+    return _stage_orders.set(orders), noun_token
+
+
+def _reset_bound_stages(tokens) -> None:
+    stage_token, noun_token = tokens
+    _stage_orders.reset(stage_token)
+    _audience_noun.reset(noun_token)
 
 
 def _with_project_stages(fn):
@@ -153,7 +162,7 @@ def _with_project_stages(fn):
         try:
             return fn(*args, **kwargs)
         finally:
-            _stage_orders.reset(token)
+            _reset_bound_stages(token)
 
     return wrapped
 
@@ -461,6 +470,10 @@ def _stage_index(card_type: str, stage: str) -> int:
 
 def _at_least_stage(card: dict, stage: str) -> None:
     current = str(card.get("stage") or "planned")
+    # The confirm step is manual. A stage id from another profession (creator
+    # vs doctor) is not in this list, and index 0 would look "behind" Posted.
+    if current in LINK_SHARED_STAGES:
+        return
     if _stage_index(card.get("type") or "", stage) > _stage_index(
         card.get("type") or "", current
     ):
@@ -599,7 +612,7 @@ def _advance_tracker_stage(card: dict | None) -> None:
         return
     last_id = stages[-1]
     current = str(card.get("stage") or "planned")
-    if current == last_id:
+    if current == last_id or current in LINK_SHARED_STAGES:
         return
     if card_type in VIDEO_TYPES:
         if _has_tracker_script(card):
@@ -650,6 +663,19 @@ def _is_source_file_url(url: str) -> bool:
 
 
 def _hydrate_cards(project_id: str, cards: list[dict]) -> list[dict]:
+    """Load cards for the API using this client's stage list.
+
+    Save already binds the profession. Get did not, so a creator card confirmed
+    as link_shared_with_client was rewound to posted on reload.
+    """
+    token = _bind_project_stages(project_id)
+    try:
+        return _hydrate_cards_for_project(project_id, cards)
+    finally:
+        _reset_bound_stages(token)
+
+
+def _hydrate_cards_for_project(project_id: str, cards: list[dict]) -> list[dict]:
     packages_by_topic: dict[str, dict] = {}
     packages_by_item: dict[str, dict] = {}
     for p in yt_metadata_col().find({"project_id": project_id}, {"_id": 0}):
@@ -1347,6 +1373,7 @@ def _persist_reconciled_transfers(doc: dict) -> dict:
 
 
 @router.post("/weekly.tracker.get")
+@_with_project_stages
 def weekly_tracker_get(body: WeeklyGetBody, auth: dict = Depends(current_user)):
     project_id = _pid(body)
     _validate_week(body.year, body.month, body.week)
@@ -2520,7 +2547,7 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
                 )
             print(f"[tracker] drive ingest failed: {exc}", flush=True)
         finally:
-            _stage_orders.reset(stage_token)
+            _reset_bound_stages(stage_token)
 
     threading.Thread(target=worker, daemon=True, name=f"drive-ingest-{card_id}").start()
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backend.tg.professions.base import Profession
+from backend.tg.professions.base import Profession, link_shared_label
 
 DOCTOR_PROMPTS = Path(__file__).resolve().parent.parent / "prompts" / "doctor"
 
@@ -75,8 +75,12 @@ class DoctorProfession(Profession):
         return catalog_for_script_prompt()
 
     def stages(self, card_type: str) -> list[dict]:
-        rows = DOCTOR_STAGES.get(card_type) or DOCTOR_STAGES["blog"]
-        return [dict(row) for row in rows]
+        rows = [dict(row) for row in (DOCTOR_STAGES.get(card_type) or DOCTOR_STAGES["blog"])]
+        label = link_shared_label(self.audience_noun)
+        for row in rows:
+            if row.get("id") in {"link_shared_with_doctor", "link_shared_with_client"}:
+                row["label"] = label
+        return rows
 
     def seed_keywords(self, *args, **kwargs):
         mode = kwargs.pop("mode", "refresh")
