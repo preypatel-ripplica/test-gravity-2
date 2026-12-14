@@ -1321,6 +1321,9 @@ export const api = {
         )
       }
     }),
+  /** Same-origin via Vite proxy locally; absolute API URL in production. Forces attachment download. */
+  publicSharedVideoDownloadUrl: (shareToken) =>
+    url(`/share/video/${encodeURIComponent(shareToken)}/download`),
   addPublicSharedVideoComment: (shareToken, fields) =>
     apiFetch(`/share/video/${encodeURIComponent(shareToken)}/comment`, {
       body: {

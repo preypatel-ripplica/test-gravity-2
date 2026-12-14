@@ -12,7 +12,7 @@ from typing import Any, Optional
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
@@ -2613,8 +2613,17 @@ def weekly_tracker_video_share(body: VideoShareBody, auth: dict = Depends(curren
     return response
 
 
-@router.get("/share/video/{token}")
-def public_shared_video(token: str):
+def _public_share_download_name(title: str, video_url: str) -> str:
+    stem = "".join(ch if ch.isalnum() or ch in "._- " else "" for ch in str(title or "").strip())
+    stem = "_".join(stem.split())[:80] or "video"
+    suffix = Path(str(video_url or "").split("?", 1)[0]).suffix.lower()
+    if suffix not in _VIDEO_SUFFIXES:
+        suffix = ".mp4"
+    return f"{stem}{suffix}"
+
+
+def _resolve_public_share_video(token: str) -> tuple[dict, dict, str]:
+    """Return (link, card, playable video_url) for a public share token."""
     link = get_share_by_token(token)
     if not link:
         raise HTTPException(404, "This share link is invalid or expired")
@@ -2639,6 +2648,66 @@ def public_shared_video(token: str):
         video_url = playable_video_url(assets.get("video_url")) or playable_video_url(link.get("video_url"))
         if video_url and video_url != link.get("video_url"):
             link = sync_share_video_url(link, video_url)
+    return link, card, video_url
+
+
+def _stream_public_share_video(video_url: str, filename: str):
+    """Proxy the video bytes with Content-Disposition so browsers download."""
+    import urllib.request
+    from urllib.parse import urlparse
+
+    value = str(video_url or "").strip()
+    local_name = Path(value.split("?", 1)[0]).name
+    if "/social_assets/tracker_files/" in value or value.startswith("/social_assets/tracker_files/"):
+        path = (_TRACKER_FILES_DIR / local_name).resolve()
+        root = _TRACKER_FILES_DIR.resolve()
+        if root not in path.parents or not path.is_file():
+            raise HTTPException(404, "Video file is missing")
+        return Response(
+            content=path.read_bytes(),
+            media_type="video/mp4",
+            headers={
+                "Content-Disposition": f'attachment; filename="{filename}"',
+                "Cache-Control": "private, max-age=60",
+            },
+        )
+
+    parsed = urlparse(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise HTTPException(400, "This video cannot be downloaded")
+
+    try:
+        upstream = urllib.request.urlopen(value, timeout=120)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(502, "Could not download the video") from exc
+
+    content_type = upstream.headers.get_content_type() or "video/mp4"
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "private, max-age=60",
+    }
+    length = upstream.headers.get("Content-Length")
+    if length and str(length).isdigit():
+        headers["Content-Length"] = str(length)
+
+    def _chunks():
+        try:
+            while True:
+                chunk = upstream.read(1024 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            upstream.close()
+
+    return StreamingResponse(_chunks(), media_type=content_type, headers=headers)
+
+
+@router.get("/share/video/{token}")
+def public_shared_video(token: str):
+    link, card, video_url = _resolve_public_share_video(token)
+    assets = card.get("assets") if isinstance(card.get("assets"), dict) else {}
+    transfer_status = str(assets.get("video_transfer_status") or link.get("status") or "").strip()
     comments = [
         {
             "id": row.get("id"),
@@ -2658,16 +2727,34 @@ def public_shared_video(token: str):
         transfer_percent = 100 if video_url else 0
     if video_url:
         transfer_percent = 100
+    share_token = str(link.get("token") or token)
     return {
-        "token": link.get("token"),
+        "token": share_token,
         "title": str(card.get("title") or link.get("title") or "Video review"),
         "video_url": video_url,
+        "download_url": f"/share/video/{share_token}/download" if video_url else "",
         "status": status,
         "transfer_percent": transfer_percent,
         "review_state": str(card.get("review_state") or ""),
         "comments": comments,
-        "share_url": public_share_url(str(link.get("token") or token)),
+        "share_url": public_share_url(share_token),
     }
+
+
+@router.get("/share/video/{token}/download")
+def public_shared_video_download(token: str):
+    """Force a real file download. Raw GCS links ignore the HTML download attribute."""
+    from backend.tg.services.gcs_storage import signed_attachment_url
+
+    _link, card, video_url = _resolve_public_share_video(token)
+    if not video_url:
+        raise HTTPException(400, "The video is still copying — try again in a moment")
+    title = str(card.get("title") or "Video review")
+    filename = _public_share_download_name(title, video_url)
+    signed = signed_attachment_url(video_url, filename=filename)
+    if signed:
+        return RedirectResponse(url=signed, status_code=302)
+    return _stream_public_share_video(video_url, filename)
 
 
 @router.post("/share/video/{token}/comment")
