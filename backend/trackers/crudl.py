@@ -2386,6 +2386,8 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
     card_id = str(card.get("id") or "")
     year, month, week = body.year, body.month, body.week
     last_pct = {"value": -1}
+    last_hb_at = {"t": 0.0}
+    import time as _time
 
     def _still_current(fresh_assets: dict) -> bool:
         return (
@@ -2395,10 +2397,14 @@ def weekly_tracker_video_ingest_drive(body: DriveIngestBody, auth: dict = Depend
 
     def on_progress(percent: int) -> None:
         # Hold UI at 99 until the worker marks ready after GCS compose.
+        # Always refresh updated_at at least every 2s so stale cleanup doesn't
+        # kill a live parallel transfer that is still downloading the first chunks.
         pct = max(1, min(99, int(percent)))
-        if pct == last_pct["value"]:
+        now = _time.monotonic()
+        if pct == last_pct["value"] and (now - last_hb_at["t"]) < 2.0:
             return
         last_pct["value"] = pct
+        last_hb_at["t"] = now
         fresh = weekly_trackers_col().find_one({"id": doc_id}, {"cards.id": 1, "cards.assets": 1})
         if not fresh:
             return
