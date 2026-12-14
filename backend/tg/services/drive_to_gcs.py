@@ -29,6 +29,8 @@ _MAX_COMPOSE_PARTS = 32
 _TARGET_PART_BYTES = 64 * 1024 * 1024
 _MIN_PART_BYTES = 8 * 1024 * 1024
 _MAX_WORKERS = 16
+# Connect/read timeouts: fail a hung range instead of freezing the whole job.
+_RANGE_TIMEOUT = (15, 180)
 _UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
@@ -36,6 +38,8 @@ _UA = (
 
 
 ProgressCb = Callable[[int], None]
+# Optional mid-transfer byte callback for heartbeats (downloaded bytes delta).
+BytesCb = Callable[[int], None]
 
 
 def extract_drive_file_id(url: str) -> str | None:
@@ -129,6 +133,27 @@ def _drive_api_metadata(session: requests.Session, file_id: str) -> dict:
     return response.json()
 
 
+def _clone_session(session: requests.Session) -> requests.Session:
+    """Per-worker session. requests.Session is not thread-safe — sharing hangs transfers."""
+    creds = getattr(session, "credentials", None)
+    if creds is not None:
+        try:
+            from google.auth.transport.requests import AuthorizedSession
+
+            clone: requests.Session = AuthorizedSession(creds)
+        except Exception:
+            clone = requests.Session()
+    else:
+        clone = requests.Session()
+    clone.headers.update(dict(session.headers or {}))
+    try:
+        clone.cookies.update(session.cookies)
+    except Exception:
+        pass
+    clone.headers["User-Agent"] = _UA
+    return clone
+
+
 def _probe_range(session: requests.Session, url: str, params: dict | None = None) -> tuple[bool, int | None]:
     """Return (supports_range, total_size_if_known)."""
     try:
@@ -136,7 +161,7 @@ def _probe_range(session: requests.Session, url: str, params: dict | None = None
             url,
             params=params,
             headers={"Range": "bytes=0-0"},
-            timeout=60,
+            timeout=_RANGE_TIMEOUT,
             stream=True,
         )
         total = None
@@ -200,19 +225,22 @@ def _download_range_to_path(
     start: int,
     end: int,
     dest: Path,
+    on_bytes: BytesCb | None = None,
 ) -> int:
     headers = {"Range": f"bytes={start}-{end}", "User-Agent": _UA}
-    with session.get(url, params=params, headers=headers, timeout=600, stream=True) as response:
+    with session.get(url, params=params, headers=headers, timeout=_RANGE_TIMEOUT, stream=True) as response:
         if response.status_code not in (200, 206):
             raise RuntimeError(f"Range fetch failed ({response.status_code}) for bytes={start}-{end}")
         expected = end - start + 1
         written = 0
         with dest.open("wb") as handle:
-            for chunk in response.iter_content(chunk_size=8 * 1024 * 1024):
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
                 if not chunk:
                     continue
                 handle.write(chunk)
                 written += len(chunk)
+                if on_bytes:
+                    on_bytes(len(chunk))
         if written != expected and response.status_code == 206:
             raise RuntimeError(f"Short range read: got {written}, expected {expected}")
         return written
@@ -226,24 +254,27 @@ def _single_stream_transfer(
     content_type: str,
     on_progress: ProgressCb | None,
 ) -> str:
-    with session.get(url, params=params, timeout=600, stream=True) as response:
+    with session.get(url, params=params, timeout=_RANGE_TIMEOUT, stream=True) as response:
         response.raise_for_status()
         total = response.headers.get("Content-Length")
         total_n = int(total) if total and total.isdigit() else 0
         tmp_path = Path(tempfile.mkdtemp()) / dest_name
         read = 0
         last_pct = -1
+        last_emit = time.monotonic()
         try:
             with tmp_path.open("wb") as handle:
-                for chunk in response.iter_content(chunk_size=8 * 1024 * 1024):
+                for chunk in response.iter_content(chunk_size=1024 * 1024):
                     if not chunk:
                         continue
                     handle.write(chunk)
                     read += len(chunk)
                     if on_progress and total_n:
                         pct = min(99, int(read * 100 / total_n))
-                        if pct != last_pct:
+                        now = time.monotonic()
+                        if pct != last_pct or (now - last_emit) >= 2.0:
                             last_pct = pct
+                            last_emit = now
                             on_progress(pct)
             public = gcs_storage.upload_file(
                 "tracker_files",
@@ -300,6 +331,9 @@ def transfer_drive_url_to_gcs(
     media_params: dict | None = None
     method = "parallel_range"
 
+    if on_progress:
+        on_progress(1)
+
     auth = _authorized_drive_session()
     if auth is not None:
         try:
@@ -324,10 +358,13 @@ def transfer_drive_url_to_gcs(
             else:
                 session = None
         except Exception as exc:  # noqa: BLE001
+            # Common when drive.googleapis.com is disabled on the GCP project.
             print(f"[drive→gcs] Drive API path skipped: {exc}", flush=True)
             session = None
 
     if session is None:
+        if on_progress:
+            on_progress(2)
         cookie_session, cookie_url, cookie_size = _resolve_cookie_download(file_id)
         session = cookie_session
         media_url = cookie_url.split("?", 1)[0]
@@ -363,26 +400,44 @@ def transfer_drive_url_to_gcs(
     progress_lock = threading.Lock()
     completed = [0]
     last_pct = [-1]
+    last_progress_at = [time.monotonic()]
 
     def bump(n: int) -> None:
         if not on_progress:
             return
         with progress_lock:
             completed[0] += n
-            pct = min(99, int(completed[0] * 100 / size))
-            if pct != last_pct[0]:
+            pct = min(99, max(1, int(completed[0] * 100 / size)))
+            now = time.monotonic()
+            # Emit on percent change, or at least every 2s so stale detection stays healthy.
+            if pct != last_pct[0] or (now - last_progress_at[0]) >= 2.0:
                 last_pct[0] = pct
+                last_progress_at[0] = now
                 on_progress(pct)
 
     part_blob_paths: list[str | None] = [None] * len(ranges)
     workers = min(_MAX_WORKERS, len(ranges))
+    print(
+        f"[drive→gcs] start {method} file_id={file_id} bytes={size} parts={len(ranges)} "
+        f"workers={workers}",
+        flush=True,
+    )
 
     def worker(index: int, start: int, end: int) -> tuple[int, str]:
+        # One session per thread — shared Session deadlocks under parallel Range GETs.
+        worker_session = _clone_session(session)
         with tempfile.NamedTemporaryFile(suffix=f".part{index}", delete=False) as tmp:
             tmp_path = Path(tmp.name)
         try:
-            _download_range_to_path(session, media_url, media_params, start, end, tmp_path)
-            bump(end - start + 1)
+            _download_range_to_path(
+                worker_session,
+                media_url,
+                media_params,
+                start,
+                end,
+                tmp_path,
+                on_bytes=bump,
+            )
             part_name = f"{dest_name}.part{index:03d}"
             # upload_file uses local basename — copy to named path first
             named = tmp_path.with_name(part_name)
@@ -400,6 +455,10 @@ def transfer_drive_url_to_gcs(
                 raise RuntimeError("Uploaded part is missing from the bucket path")
             return index, path
         finally:
+            try:
+                worker_session.close()
+            except Exception:
+                pass
             tmp_path.unlink(missing_ok=True)
 
     errors: list[BaseException] = []

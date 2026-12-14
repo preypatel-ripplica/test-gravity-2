@@ -1,6 +1,9 @@
 """Unit tests for Drive→GCS helpers (no network)."""
 
+import requests
+
 from backend.tg.services.drive_to_gcs import (
+    _clone_session,
     extract_drive_file_id,
     is_drive_url,
     plan_byte_ranges,
@@ -44,3 +47,14 @@ def test_public_share_url_shape():
     assert url.endswith("/share/v/tok_123")
     assert "localhost" not in url
     assert url.startswith("https://plugai.ripplica.com/")
+
+
+def test_clone_session_copies_cookies_and_is_independent():
+    parent = requests.Session()
+    parent.headers["User-Agent"] = "parent-ua"
+    parent.cookies.set("download_warning", "abc123", domain=".google.com")
+    child = _clone_session(parent)
+    assert child is not parent
+    assert child.cookies.get("download_warning") == "abc123"
+    child.cookies.set("download_warning", "other", domain=".google.com")
+    assert parent.cookies.get("download_warning") == "abc123"
