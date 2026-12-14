@@ -224,6 +224,38 @@ def bucket_object_path(url: str, *, folder: str) -> str | None:
     if not path.startswith(root + "/") or ".." in path.split("/"):
         return None
     return path
+
+
+def signed_attachment_url(
+    url: str,
+    *,
+    folder: str = "tracker_files",
+    filename: str = "video.mp4",
+    minutes: int = 60,
+    content_type: str = "video/mp4",
+) -> str | None:
+    """Short-lived GCS URL that forces the browser to download (not navigate)."""
+    import datetime
+
+    blob_path = bucket_object_path(url, folder=folder)
+    if not blob_path:
+        return None
+    safe_name = "".join(ch for ch in str(filename or "video.mp4") if ch.isalnum() or ch in "._-") or "video.mp4"
+    try:
+        client = _get_gcs_client()
+        blob = client.bucket(settings.GCS_BUCKET_NAME).blob(blob_path)
+        return blob.generate_signed_url(
+            version="v4",
+            expiration=datetime.timedelta(minutes=max(1, int(minutes))),
+            method="GET",
+            response_disposition=f'attachment; filename="{safe_name[:120]}"',
+            response_type=content_type or "video/mp4",
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"[gcs] signed attachment URL failed for {blob_path}: {exc}", flush=True)
+        return None
+
+
 def _blob(folder: str, filename: str):
     if not settings.GCS_BUCKET_NAME:
         raise ValueError("GCS_BUCKET_NAME is not set in config.")

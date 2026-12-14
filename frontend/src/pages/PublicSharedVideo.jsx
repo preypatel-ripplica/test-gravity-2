@@ -52,6 +52,7 @@ export default function PublicSharedVideo() {
   }, [token])
 
   const videoSrc = String(payload?.video_url || '').trim()
+  const downloadHref = token ? api.publicSharedVideoDownloadUrl(token) : ''
   const transferFailed = payload?.status === 'failed' || payload?.status === 'cancelled'
   const preparing = Boolean(payload) && !videoSrc && (payload.status === 'transferring' || payload.status === 'pending')
   const transferPercent = Math.max(0, Math.min(100, Number(payload?.transfer_percent || 0)))
@@ -145,8 +146,8 @@ export default function PublicSharedVideo() {
             <section className="public-share-comments">
               <div className="public-share-comments-head">
                 <h2>Comments</h2>
-                {videoSrc ? (
-                  <a className="public-share-download" href={videoSrc} target="_blank" rel="noreferrer" download>
+                {videoSrc && downloadHref ? (
+                  <a className="public-share-download" href={downloadHref} download>
                     <i className="fa-solid fa-arrow-down" aria-hidden="true" />
                     Download
                   </a>
