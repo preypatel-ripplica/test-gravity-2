@@ -96,7 +96,7 @@ export default defineConfig({
     proxy: {
       // Beacon dotted CRUDL routes (and /health)
       // edit = editor-screen tracker editor APIs; google = OAuth/GSC helpers
-      '^/(auth|user|project|client|channel|video|production|report|social|website|weekly|custom|tracker|edit|google)\\..*': {
+      '^/(auth|user|project|client|channel|video|production|report|social|website|weekly|custom|tracker|edit|google|gbp)\\..*': {
         target: 'http://127.0.0.1:8000',
         changeOrigin: true,
         timeout: 10_800_000,
