@@ -1,9 +1,6 @@
 import { useEffect, useState } from 'react'
 
-const PROFESSIONS = [
-  { key: 'doctor', label: 'Doctor', enabled: true },
-  { key: 'creator', label: 'Creator', enabled: true },
-]
+import { PLANS, isCreatorPlan, planKey } from '../utils/plans'
 import { useNavigate, useOutletContext } from 'react-router-dom'
 import api from '../api'
 import Breadcrumbs from '../components/Breadcrumbs'
@@ -21,8 +18,8 @@ export default function ClientPracticeDetails() {
   const [websiteUrl, setWebsiteUrl] = useState('')
   const [specialty, setSpecialty] = useState('')
   const [designation, setDesignation] = useState('')
-  const [profession, setProfession] = useState('doctor')
-  const isCreator = profession === 'creator'
+  const [plan, setPlan] = useState('doctor_organic')
+  const isCreator = isCreatorPlan({ plan })
   const [saving, setSaving] = useState(false)
   const [scraping, setScraping] = useState(false)
   const [scrapeHint, setScrapeHint] = useState(null)
@@ -33,9 +30,9 @@ export default function ClientPracticeDetails() {
     setWebsiteUrl(client.website_url || '')
     setSpecialty(client.specialty || '')
     setDesignation(client.designation || '')
-    setProfession(client.profession || 'doctor')
+    setPlan(planKey(client))
     setScrapeHint(null)
-  }, [clientId, client?.id, client?.profession])
+  }, [clientId, client?.id, client?.plan, client?.profession])
 
   async function handleScrape() {
     const hasWebsite = Boolean(websiteUrl.trim())
@@ -137,7 +134,7 @@ export default function ClientPracticeDetails() {
       const payload = {
         name: name.trim(),
         website_url: websiteUrl.trim(),
-        profession,
+        plan,
       }
       if (!isCreator) {
         payload.specialty = specialty.trim()
@@ -194,20 +191,20 @@ export default function ClientPracticeDetails() {
       <form className="profile-form card animate-fade-in" onSubmit={handleSave}>
         <section className="profile-section">
           <div className="input-group">
-            <label htmlFor="client-profession">Profession</label>
+            <label htmlFor="client-plan">Plan</label>
             <select
-              id="client-profession"
-              value={profession}
-              onChange={(e) => setProfession(e.target.value)}
+              id="client-plan"
+              value={plan}
+              onChange={(e) => setPlan(e.target.value)}
             >
-              {PROFESSIONS.map((row) => (
-                <option key={row.key} value={row.key} disabled={!row.enabled}>
-                  {row.label}{row.enabled ? '' : ' (not built yet)'}
+              {PLANS.map((row) => (
+                <option key={row.key} value={row.key}>
+                  {row.label}
                 </option>
               ))}
             </select>
             <span className="field-hint">
-              Doctor keeps keyword mapping and Google Trends. Creator uses a niche, AI keyword scores, and titles without a keyword map.
+              {PLANS.find((row) => row.key === plan)?.hint}
             </span>
           </div>
           <div className="input-group">

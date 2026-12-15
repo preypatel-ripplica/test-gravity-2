@@ -71,10 +71,10 @@ def _normalized_editor_id(user_type: UserType | str | None, editor_id: Optional[
     """Editors must link to a roster id; other types clear editor_id."""
     type_value = user_type.value if isinstance(user_type, UserType) else str(user_type or "")
     raw = str(editor_id or "").strip()
-    if type_value != UserType.EDITOR.value:
+    if type_value not in {UserType.EDITOR.value, UserType.FREELANCER.value}:
         return None
     if not raw:
-        raise HTTPException(400, "editor_id is required for editor users")
+        raise HTTPException(400, "editor_id is required for editor and freelancer users")
     from backend.trackers.editors import editor_by_id
 
     if not editor_by_id(raw):
@@ -100,6 +100,8 @@ class ProjectUpdateBody(BaseModel):
     niche_details: Optional[str] = None
     example_topics: Optional[list[str]] = None
     profession: Optional[str] = None
+    plan: Optional[str] = None
+    verification_date: Optional[str] = None
     designation: Optional[str] = None
     description: Optional[str] = None
     reference_youtube_channel: Optional[str] = None
@@ -208,8 +210,8 @@ def auth_me(auth: dict = Depends(current_user)):
         }
     )
 
-    # Editors only need edit-tracker; skip project/channel fan-out (slow + unused).
-    if str(user.get("type") or "") == UserType.EDITOR.value:
+    # Editors and freelancers only need edit-tracker; skip project/channel fan-out.
+    if str(user.get("type") or "") in {UserType.EDITOR.value, UserType.FREELANCER.value}:
         return out
 
     # Self-serve clients: fill empty deliverables / domain grants so Videos + Statics show.
@@ -246,6 +248,7 @@ def auth_me(auth: dict = Depends(current_user)):
                 "is_active": status != ProjectStatus.ARCHIVED.value,
                 "status": status,
                 "onboarding_date": p.get("onboarding_date"),
+                "verification_date": p.get("verification_date") or None,
                 "tracker_start_year": p.get("tracker_start_year"),
                 "tracker_start_month": p.get("tracker_start_month"),
                 "tracker_start_week": p.get("tracker_start_week"),
@@ -471,6 +474,7 @@ def project_update(body: ProjectUpdateBody, auth: dict = Depends(current_user)):
         "reference_youtube_channel",
         "ai_videos_started_from",
         "onboarding_date",
+        "verification_date",
     ):
         val = getattr(body, key)
         if val is not None:
@@ -483,13 +487,17 @@ def project_update(body: ProjectUpdateBody, auth: dict = Depends(current_user)):
         updates["example_topics"] = [
             str(topic).strip() for topic in body.example_topics if str(topic).strip()
         ]
-    if body.profession is not None:
-        from backend.tg.professions import SELECTABLE_PROFESSIONS, normalize_profession_key
+    chosen_plan = body.plan if body.plan is not None else body.profession
+    if chosen_plan is not None:
+        from backend.tg.plans import PLANS, normalize_plan_key
 
-        key = normalize_profession_key(body.profession)
-        if key not in SELECTABLE_PROFESSIONS:
-            raise HTTPException(400, "That profession is not available yet.")
-        updates["profession"] = key
+        try:
+            key = normalize_plan_key(chosen_plan, strict=True)
+        except ValueError:
+            raise HTTPException(400, "That plan is not available yet.") from None
+        chosen = PLANS[key]
+        updates["plan"] = chosen.key
+        updates["profession"] = chosen.profession_key
     if (
         body.tracker_start_year is not None
         or body.tracker_start_month is not None

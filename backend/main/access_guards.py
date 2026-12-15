@@ -14,7 +14,8 @@ def require_internal(auth: dict) -> None:
 
 
 def is_editor(auth: dict) -> bool:
-    return auth.get("type") == UserType.EDITOR.value
+    """Roster logins: staff editors and freelancers. Both are scoped to editor_id."""
+    return auth.get("type") in {UserType.EDITOR.value, UserType.FREELANCER.value}
 
 
 def is_internal(auth: dict) -> bool:

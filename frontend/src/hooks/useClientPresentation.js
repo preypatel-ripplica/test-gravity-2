@@ -19,7 +19,7 @@ export function presentationFromClient(client) {
     keywordLayout: ui.keyword_layout,
     titlePick: ui.title_pick,
     profileLabel: ui.profile_label,
-    audienceNoun: ui.audience_noun || (client?.profession === 'creator' ? 'creator' : 'doctor'),
+    audienceNoun: ui.audience_noun || (String(client?.plan || client?.profession || '').startsWith('creator') ? 'creator' : 'doctor'),
     aiRankedKeywords: ui.keyword_layout === 'ai_ranked',
     scoreRankTitles: ui.title_pick === 'score_rank',
   }

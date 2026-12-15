@@ -1,4 +1,4 @@
-import { newId } from '../tracker/trackerUtils'
+import { isoDate, newId } from '../tracker/trackerUtils'
 
 export const STATUSES = [
   { id: 'todo', label: 'To do' },
@@ -85,6 +85,11 @@ export function formatDueDate(iso) {
     month: 'short',
     year: 'numeric',
   })
+}
+
+export function isDuePast(iso, today = new Date()) {
+  const raw = String(iso || '').trim().slice(0, 10)
+  return Boolean(raw) && raw < isoDate(today)
 }
 
 export function categoryIssueCount(category) {

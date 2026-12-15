@@ -22,6 +22,7 @@ class UserType(str, Enum):
     INTERNAL = "internal"
     CLIENT = "client"
     EDITOR = "editor"
+    FREELANCER = "freelancer"
 
 
 class ProjectStatus(str, Enum):
@@ -92,7 +93,7 @@ class User(BaseModel):
     name: str
     password_hash: Optional[str] = None
     type: UserType
-    # Links login accounts with type=editor to editors.json roster ids (yash, roshan, …).
+    # Links editor and freelancer logins to editors.json roster ids (yash, roshan, …).
     editor_id: Optional[str] = None
     is_active: bool = True
     created_at: datetime = Field(default_factory=utc_now)
@@ -118,7 +119,10 @@ class Project(BaseModel):
     designation: Optional[str] = None
     description: Optional[str] = None
     reference_youtube_channel: Optional[str] = None
+    # Content family for the pipeline. The selectable type is `plan`.
     profession: str = "doctor"
+    plan: str = "doctor_organic"
+    verification_date: Optional[str] = None
     youtube_languages: list[dict[str, Any]] = Field(default_factory=list)
     posting_mix: Optional[dict[str, Any]] = None
     ai_videos_started_from: Optional[str] = None

@@ -6,7 +6,13 @@ import { emptyTask, formatDueDate } from '../components/custom-tracker/customTra
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
-import { todayParts } from '../components/tracker/trackerUtils'
+import MonthlyPlanStats from '../components/tracker/MonthlyPlanStats'
+import { isoDate, onboardingWeekChip, todayParts } from '../components/tracker/trackerUtils'
+import { PLANS, isCreatorPlan, isMonthlyPlan } from '../utils/plans'
+
+function planLabel(key) {
+  return PLANS.find((row) => row.key === key)?.label || key
+}
 
 const TONE_RANK = { urgent: 0, pending: 1, completed: 2, upcoming: 3 }
 
@@ -18,7 +24,6 @@ const SOURCE_OPTIONS = [
 const WEEK_OPTIONS = [
   { id: 'past', label: 'Late' },
   { id: 'current', label: 'Current week' },
-  { id: 'next', label: 'Next week' },
 ]
 
 const STATUS_OPTIONS = [
@@ -115,15 +120,15 @@ function statusText(row) {
   return row.status || (row.tone === 'completed' ? 'Done' : '')
 }
 
-function currentWeekStart(today) {
-  const starts = [1, 8, 15, 22]
-  const day = starts[Math.max(0, Math.min(3, (today.week || 1) - 1))]
-  return `${today.year}-${String(today.month).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+function todayIso(today) {
+  if (today?.date instanceof Date) return isoDate(today.date)
+  return isoDate(new Date())
 }
 
 function customTone(dueDate, done, today) {
   if (done) return 'completed'
-  if (dueDate && dueDate < currentWeekStart(today)) return 'urgent'
+  const due = String(dueDate || '').slice(0, 10)
+  if (due && due < todayIso(today)) return 'urgent'
   return 'pending'
 }
 
@@ -156,9 +161,155 @@ function customListRow(clientId, clientName, task, today) {
     month: today.month,
     completed: false,
     tone: customTone(task.due_date, false, today),
+    home_section: 'weekly',
     content_type: 'custom',
     task_id: task.id,
   }
+}
+
+function TrackerGroup({ title, children }) {
+  return (
+    <section className="all-trackers-group">
+      <header className="all-trackers-group-head">
+        <h2>{title}</h2>
+      </header>
+      {children}
+    </section>
+  )
+}
+
+function OnboardingWeekChip({ client }) {
+  const chip = onboardingWeekChip(client)
+  if (!chip) return null
+  return (
+    <span className="onboard-week-chip" title={chip.title}>
+      {chip.label}
+    </span>
+  )
+}
+
+function WeeklyTrackerCard({ client, today }) {
+  return (
+    <article className="all-tracker-card card">
+      <header className="all-tracker-card-head">
+        <div className="all-tracker-card-title">
+          <div className="all-tracker-name-row">
+            <Link className="all-tracker-client-link" to={`/clients/${client.id}`}>
+              {client.name}
+            </Link>
+            <OnboardingWeekChip client={client} />
+          </div>
+          {client.specialty ? <p className="text-muted">{client.specialty}</p> : null}
+        </div>
+        <div className="all-tracker-card-actions">
+          <div className="all-tracker-counts">
+            {client.urgentCount > 0 ? (
+              <span className="all-tracker-count is-urgent">{client.urgentCount} late</span>
+            ) : null}
+            {client.pendingCount > 0 ? (
+              <span className="all-tracker-count is-pending">{client.pendingCount} pending</span>
+            ) : null}
+          </div>
+          <a
+            className="btn btn-secondary btn-sm"
+            href={`/clients/${client.id}/tracker`}
+            target="_blank"
+            rel="noreferrer"
+            title="Open in new tab"
+          >
+            Open tracker
+          </a>
+        </div>
+      </header>
+
+      <div className="all-tracker-pending card">
+        <p className="all-tracker-pending-label">Tasks</p>
+        {client.tasks.length === 0 ? (
+          <p className="text-muted all-tracker-pending-empty">No open tasks.</p>
+        ) : (
+          <ul className="all-tracker-pending-list">
+            {client.tasks.map((row, index) => (
+              <li key={`${row.source}-${row.task_id || row.task}-${row.status_id}-${row.due_date}-${index}`}>
+                <ExternalTaskLink
+                  className={`all-tracker-pending-item ${toneClass(row.tone)}${row.source === 'custom' ? ' is-custom' : ''}`}
+                  href={row.href || `/clients/${client.id}/tracker`}
+                >
+                  <span className="all-tracker-pending-task-row">
+                    <span className="all-tracker-pending-task">{row.task}</span>
+                    {row.tone === 'urgent' ? (
+                      <span className="all-tracker-urgent-badge">Late</span>
+                    ) : null}
+                    {row.tone === 'completed' && (periodOf(row, today) !== 'next' || row.status_id === 'posted') ? (
+                      <span className="all-tracker-done-badge">Done</span>
+                    ) : null}
+                    {row.tone === 'upcoming' ? (
+                      <span className="all-tracker-script-badge">Script pending</span>
+                    ) : null}
+                    <i className="fa-solid fa-arrow-up-right-from-square all-tracker-open-tab" aria-hidden="true" />
+                  </span>
+                  <TaskMeta row={row} today={today} />
+                </ExternalTaskLink>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </article>
+  )
+}
+
+function MonthlyTrackerCard({ client, today }) {
+  return (
+    <article className="all-tracker-card all-tracker-card-monthly card">
+      <header className="all-tracker-card-head">
+        <div className="all-tracker-card-title">
+          <Link className="all-tracker-client-link" to={`/clients/${client.client_id}`}>
+            {client.name}
+          </Link>
+        </div>
+        <a
+          className="btn btn-secondary btn-sm"
+          href={`/clients/${client.client_id}/tracker`}
+          target="_blank"
+          rel="noreferrer"
+        >
+          Open tracker
+        </a>
+      </header>
+      <MonthlyPlanStats
+        onboardingDate={client.onboarding_date}
+        verificationDate={client.verification_date}
+        total={client.total}
+        ideal={client.ideal}
+        completed={client.completed}
+        process={client.process}
+      />
+      <div className="all-tracker-pending card">
+        <p className="all-tracker-pending-label">{client.cycle_index ? `Month ${client.cycle_index}` : 'This month'}</p>
+        {client.tasks.length === 0 ? (
+          <p className="text-muted all-tracker-pending-empty">No open videos yet.</p>
+        ) : (
+          <ul className="all-tracker-pending-list">
+            {client.tasks.map((row, index) => (
+              <li key={`${row.source}-${row.task_id || row.task}-${index}`}>
+                <ExternalTaskLink
+                  className={`all-tracker-pending-item ${toneClass(row.tone)}${row.source === 'custom' ? ' is-custom' : ''}`}
+                  href={row.href || `/clients/${client.client_id}/tracker`}
+                >
+                  <span className="all-tracker-pending-task-row">
+                    <span className="all-tracker-pending-task">{row.task}</span>
+                    {row.tone === 'urgent' ? <span className="all-tracker-urgent-badge">Late</span> : null}
+                    {row.tone === 'completed' ? <span className="all-tracker-done-badge">Done</span> : null}
+                  </span>
+                  <TaskMeta row={row} today={today} />
+                </ExternalTaskLink>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </article>
+  )
 }
 
 function TaskMeta({ row, today }) {
@@ -343,6 +494,7 @@ export default function PocWeeklyTracker() {
   const { toast } = useUI()
   const today = useMemo(() => todayParts(), [])
   const [rows, setRows] = useState([])
+  const [monthlyClients, setMonthlyClients] = useState([])
   const [loading, setLoading] = useState(true)
   const [view, setView] = useState('cards')
   const [query, setQuery] = useState('')
@@ -386,6 +538,7 @@ export default function PocWeeklyTracker() {
       }
       lastSaved.current = saved
       setRows(nextRows)
+      setMonthlyClients(result.monthly_clients || [])
     } catch (err) {
       toast(err.message, 'error')
     } finally {
@@ -491,6 +644,8 @@ export default function PocWeeklyTracker() {
     if (!row.client_id) return
     const task = emptyTask()
     const nextRow = customListRow(row.client_id, row.client_name, task, today)
+    nextRow.home_section = row.home_section || 'weekly'
+    nextRow.tone = customTone(task.due_date, false, today)
     lastSaved.current[`${row.client_id}:${task.id}`] = {
       title: '',
       due_date: task.due_date || '',
@@ -601,6 +756,7 @@ export default function PocWeeklyTracker() {
   const filteredRows = useMemo(() => {
     const needle = query.trim().toLowerCase()
     return sortRows(rows.filter((row) => {
+      if ((row.home_section || 'weekly') === 'monthly') return false
       if (!matchesSource(row, sources)) return false
       if (clientIds !== 'all' && !clientIds.includes(row.client_id)) return false
       if (needle) {
@@ -608,6 +764,7 @@ export default function PocWeeklyTracker() {
         if (!haystack.includes(needle)) return false
       }
       if (rowSource(row) === 'custom' && (row.completed || row.tone === 'completed')) return false
+      if (rowSource(row) !== 'custom' && (periodOf(row, today) === 'next' || row.tone === 'upcoming')) return false
       if (rowSource(row) !== 'custom' && weeks !== 'all' && !weeks.includes(periodOf(row, today))) return false
       if (statuses !== 'all' && !statuses.includes(statusBucket(row))) return false
       return true
@@ -632,6 +789,7 @@ export default function PocWeeklyTracker() {
     }
 
     return activeClients
+      .filter((client) => !isMonthlyPlan(client))
       .filter((client) => clientIds === 'all' || clientIds.includes(client.id))
       .filter((client) => {
         if (!query.trim()) return true
@@ -645,6 +803,10 @@ export default function PocWeeklyTracker() {
           id: client.id,
           name: client.name,
           specialty: client.specialty || '',
+          onboarding_date: client.onboarding_date || '',
+          plan: client.plan,
+          profession: client.profession,
+          plan_profile: client.plan_profile,
           tasks,
           urgentCount: tasks.filter((row) => row.tone === 'urgent').length,
           pendingCount: tasks.filter((row) => row.tone === 'pending' || row.tone === 'upcoming').length,
@@ -660,6 +822,38 @@ export default function PocWeeklyTracker() {
       })
   }, [activeClients, clientIds, filteredRows, filtersIdle, query])
 
+  const doctorCards = useMemo(
+    () => cards.filter((client) => !isCreatorPlan(client)),
+    [cards],
+  )
+  const creatorWeeklyCards = useMemo(
+    () => cards.filter((client) => isCreatorPlan(client)),
+    [cards],
+  )
+
+  const monthlyCards = useMemo(() => {
+    const needle = query.trim().toLowerCase()
+    return monthlyClients
+      .filter((client) => clientIds === 'all' || clientIds.includes(client.client_id))
+      .filter((client) => {
+        if (!needle) return true
+        if ((client.name || '').toLowerCase().includes(needle)) return true
+        return rows.some((row) => row.home_section === 'monthly' && row.client_id === client.client_id && `${row.task || ''}`.toLowerCase().includes(needle))
+      })
+      .map((client) => ({
+        ...client,
+        tasks: rows.filter((row) => {
+          if (row.home_section !== 'monthly' || row.client_id !== client.client_id) return false
+          if (!matchesSource(row, sources)) return false
+          if (statuses !== 'all' && !statuses.includes(statusBucket(row))) return false
+          if (needle && !(client.name || '').toLowerCase().includes(needle)) {
+            if (!`${row.task || ''}`.toLowerCase().includes(needle)) return false
+          }
+          return true
+        }),
+      }))
+  }, [clientIds, monthlyClients, query, rows, sources, statuses])
+
   return (
     <div className="weekly-tracker-page all-trackers-page">
       <header className="content-header">
@@ -667,7 +861,7 @@ export default function PocWeeklyTracker() {
           <Breadcrumbs items={[{ label: 'All trackers' }]} />
           <h1>All trackers</h1>
           <p>
-            Current work plus incomplete past weeks, shown as late. Items marked did not track are not listed.
+            Late and current week only. Next week is not listed. Items marked did not track are not listed.
           </p>
         </div>
         <div className="header-actions">
@@ -729,7 +923,8 @@ export default function PocWeeklyTracker() {
       {loading ? (
         <p className="text-muted sheet-empty">Loading trackers…</p>
       ) : view === 'list' ? (
-        filteredRows.length === 0 ? (
+        <>
+        {filteredRows.length === 0 ? (
           <p className="text-muted sheet-empty">No tasks match those filters.</p>
         ) : (
           <div className="sheet-table-wrap all-trackers-list-wrap">
@@ -821,80 +1016,53 @@ export default function PocWeeklyTracker() {
               </tbody>
             </table>
           </div>
-        )
-      ) : cards.length === 0 ? (
+        )}
+        {monthlyCards.length ? (
+          <TrackerGroup title={planLabel('creator_monthly')}>
+            <div className="all-trackers-grid">
+              {monthlyCards.map((client) => (
+                <MonthlyTrackerCard key={client.client_id} client={client} today={today} />
+              ))}
+            </div>
+          </TrackerGroup>
+        ) : null}
+        </>
+      ) : cards.length === 0 && monthlyCards.length === 0 ? (
         <p className="text-muted sheet-empty">
           {activeClients.length === 0
             ? 'No active clients yet.'
             : 'No tasks match those filters.'}
         </p>
       ) : (
-        <div className="all-trackers-grid">
-          {cards.map((client) => (
-            <article key={client.id} className="all-tracker-card card">
-              <header className="all-tracker-card-head">
-                <div className="all-tracker-card-title">
-                  <Link className="all-tracker-client-link" to={`/clients/${client.id}`}>
-                    {client.name}
-                  </Link>
-                  {client.specialty ? <p className="text-muted">{client.specialty}</p> : null}
-                </div>
-                <div className="all-tracker-card-actions">
-                  <div className="all-tracker-counts">
-                    {client.urgentCount > 0 ? (
-                      <span className="all-tracker-count is-urgent">{client.urgentCount} late</span>
-                    ) : null}
-                    {client.pendingCount > 0 ? (
-                      <span className="all-tracker-count is-pending">{client.pendingCount} pending</span>
-                    ) : null}
-                  </div>
-                  <a
-                    className="btn btn-secondary btn-sm"
-                    href={`/clients/${client.id}/tracker`}
-                    target="_blank"
-                    rel="noreferrer"
-                    title="Open in new tab"
-                  >
-                    Open tracker
-                  </a>
-                </div>
-              </header>
-
-              <div className="all-tracker-pending card">
-                <p className="all-tracker-pending-label">Tasks</p>
-                {client.tasks.length === 0 ? (
-                  <p className="text-muted all-tracker-pending-empty">No open tasks.</p>
-                ) : (
-                  <ul className="all-tracker-pending-list">
-                    {client.tasks.map((row, index) => (
-                      <li key={`${row.source}-${row.task_id || row.task}-${row.status_id}-${row.due_date}-${index}`}>
-                        <ExternalTaskLink
-                          className={`all-tracker-pending-item ${toneClass(row.tone)}${row.source === 'custom' ? ' is-custom' : ''}`}
-                          href={row.href || `/clients/${client.id}/tracker`}
-                        >
-                          <span className="all-tracker-pending-task-row">
-                            <span className="all-tracker-pending-task">{row.task}</span>
-                            {row.tone === 'urgent' ? (
-                              <span className="all-tracker-urgent-badge">Late</span>
-                            ) : null}
-                            {row.tone === 'completed' && (periodOf(row, today) !== 'next' || row.status_id === 'posted') ? (
-                              <span className="all-tracker-done-badge">Done</span>
-                            ) : null}
-                            {row.tone === 'upcoming' ? (
-                              <span className="all-tracker-script-badge">Script pending</span>
-                            ) : null}
-                            <i className="fa-solid fa-arrow-up-right-from-square all-tracker-open-tab" aria-hidden="true" />
-                          </span>
-                          <TaskMeta row={row} today={today} />
-                        </ExternalTaskLink>
-                      </li>
-                    ))}
-                  </ul>
-                )}
+        <>
+          {doctorCards.length ? (
+            <TrackerGroup title={planLabel('doctor_organic')}>
+              <div className="all-trackers-grid">
+                {doctorCards.map((client) => (
+                  <WeeklyTrackerCard key={client.id} client={client} today={today} />
+                ))}
               </div>
-            </article>
-          ))}
-        </div>
+            </TrackerGroup>
+          ) : null}
+          {creatorWeeklyCards.length ? (
+            <TrackerGroup title={planLabel('creator_weekly')}>
+              <div className="all-trackers-grid">
+                {creatorWeeklyCards.map((client) => (
+                  <WeeklyTrackerCard key={client.id} client={client} today={today} />
+                ))}
+              </div>
+            </TrackerGroup>
+          ) : null}
+          {monthlyCards.length ? (
+            <TrackerGroup title={planLabel('creator_monthly')}>
+              <div className="all-trackers-grid">
+                {monthlyCards.map((client) => (
+                  <MonthlyTrackerCard key={client.client_id} client={client} today={today} />
+                ))}
+              </div>
+            </TrackerGroup>
+          ) : null}
+        </>
       )}
     </div>
   )

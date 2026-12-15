@@ -25,13 +25,16 @@ import {
 } from './trackerUtils'
 import api from '../../api'
 import { useAuth } from '../../context/AuthContext'
+import { isRosterEditor } from '../../utils/clientHome'
 import { useUI } from '../../context/UIContext'
 import { canAddTrackerCardType } from '../../utils/access'
+import MonthlyPlanStats from './MonthlyPlanStats'
+import { dueInDays, monthlyBoardMetrics, planOf, renumberShortCards } from '../../utils/plans'
 
 export default function TrackerWeekBoard({ clientId, client, year, month, week, focusCardId = '', onSummaryChange }) {
   const { token, user } = useAuth()
   const actor = user?.username || ''
-  const isEditor = user?.type === 'editor'
+  const isEditor = isRosterEditor(user)
   const isClient = user?.type === 'client'
   const { toast } = useUI()
   const [cards, setCards] = useState([])
@@ -58,7 +61,6 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
     if (!token || !nextClientId) return
     setLoading(true)
     try {
-      setProfessionStages(null)
       const result = await api.getWeeklyTracker(token, nextClientId, nextYear, nextMonth, nextWeek)
       setProfessionStages(result.stages || null)
       loadedKey.current = `${nextClientId}-${nextYear}-${nextMonth}-${nextWeek}`
@@ -269,20 +271,28 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
   }
 
   function addCard(type) {
+    const plan = planOf(client)
     if (!canAddTrackerCardType(client, type)) return
+    if (plan.addable_card_types && !plan.addable_card_types.includes(type)) return
     setCards((prev) => {
       const card = startCard(emptyCard(type, prev.length, false), languages, postingMix)
       if (isVideoCard(type)) {
         card.editor_id = client?.video_editor_id || editors[0]?.id || ''
         card.edit_hours = defaultEditHours(client, type)
       }
-      return sortCardsByType([...prev, applyCardHistory(null, { ...card, collapsed: true }, actor)])
+      card.created_at = card.created_at || new Date().toISOString()
+      if (plan.default_due_days) {
+        card.planned_edit_date = card.planned_edit_date || dueInDays(plan.default_due_days)
+      }
+      const withHistory = applyCardHistory(null, { ...card, collapsed: true }, actor)
+      return sortCardsByType(renumberShortCards([...prev, withHistory], plan))
     })
   }
 
   function deleteCard(cardId) {
+    const plan = planOf(client)
     setCards((prev) => {
-      const next = prev.filter((card) => card.id !== cardId)
+      const next = renumberShortCards(prev.filter((card) => card.id !== cardId), plan)
       skipNextSave.current = true
       persist(next, { immediate: true })
       return next
@@ -291,6 +301,7 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
 
   const deliverables = allowedCardTypes(weekSlots || client?.tracker_deliverables)
   const visibleCards = sortCardsByType(cards)
+  const plan = planOf(client)
 
   const weekContext = {
     token,
@@ -307,6 +318,7 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
     languageLabels,
     editors,
     weekDates: calendarWeekDates(),
+    deadlineByDueDate: plan.cadence === 'monthly',
     onWeekUpdate: applyWeekUpdate,
     reloadWeek: async () => {
       if (!token || !clientId) return null
@@ -403,15 +415,29 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
     toast('Script saved on this card', 'success')
   }
 
+  const metrics = plan.shows_metrics ? monthlyBoardMetrics(client, cards) : null
+
   if (loading) {
-    return <p className="text-muted" style={{ padding: '16px 0' }}>Loading week…</p>
+    return <p className="text-muted" style={{ padding: '16px 0' }}>{plan.shows_metrics ? 'Loading month…' : 'Loading week…'}</p>
   }
 
   return (
     <div className="tracker-week-board">
+      {metrics ? (
+        <MonthlyPlanStats
+          onboardingDate={client?.onboarding_date}
+          verificationDate={client?.verification_date}
+          total={metrics.total}
+          ideal={metrics.ideal}
+          completed={metrics.completed}
+          process={metrics.process}
+        />
+      ) : null}
       {!visibleCards.length ? (
         <p className="text-muted">
-          {deliverables.length
+          {plan.manual_cards_only
+            ? 'No cards yet. Add a short video or a static post. Nothing is created automatically.'
+            : deliverables.length
             ? 'No tracker cards for this week yet.'
             : 'No deliverables selected for this client. Set them in Client Profile → Deliverables.'}
         </p>
@@ -435,14 +461,14 @@ export default function TrackerWeekBoard({ clientId, client, year, month, week, 
               onSaveManualScript={(text) => handleSaveManualScript(card, text)}
               onChange={patchCard}
               onDelete={() => deleteCard(card.id)}
-              variant={user?.type === 'editor' ? 'editor' : 'full'}
+              variant={isEditor ? 'editor' : 'full'}
             />
           )
         ))}
       </div>
-      {user?.type === 'editor' || isClient ? null : (
+      {isEditor || isClient ? null : (
         <div className="tracker-add-cards">
-          {ADDABLE_CARD_TYPES.filter((row) => canAddTrackerCardType(client, row.type)).map((row) => (
+          {ADDABLE_CARD_TYPES.filter((row) => canAddTrackerCardType(client, row.type) && (!plan.addable_card_types || plan.addable_card_types.includes(row.type))).map((row) => (
             <button
               key={row.type}
               type="button"

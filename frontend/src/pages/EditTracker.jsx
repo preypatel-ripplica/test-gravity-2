@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import Breadcrumbs from '../components/Breadcrumbs'
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
+import { isRosterEditor } from '../utils/clientHome'
 import { useUI } from '../context/UIContext'
 import { TYPE_LABELS, TYPE_PILL } from '../components/tracker/trackerUtils'
 
@@ -99,7 +100,7 @@ export default function EditTracker() {
   const { token, user } = useAuth()
   const { toast, confirm } = useUI()
   const navigate = useNavigate()
-  const isEditorUser = user?.type === 'editor'
+  const isEditorUser = isRosterEditor(user)
   const scopedEditorId = user?.editor_id || ''
   const [weekOffset, setWeekOffset] = useState(0)
   const [workingWeekdays, setWorkingWeekdays] = useState(DEFAULT_WEEKDAYS)
@@ -468,6 +469,7 @@ export default function EditTracker() {
                   <CardsLane
                     items={dayItems}
                     editors={editors}
+                    groupEditors={editorTabs}
                     days={days}
                     compact={compact}
                     groupByEditor={tab === ALL_TAB}
@@ -546,14 +548,17 @@ function groupItemsByEditor(items, editors) {
     buckets.set(editor.id, { id: editor.id, name: editor.name, items: [] })
   }
   buckets.set('', { id: '', name: 'Unassigned', items: [] })
+  const loose = []
   for (const item of items) {
     const id = item.editor_id || ''
-    if (!buckets.has(id)) {
-      buckets.set(id, { id, name: id || 'Unassigned', items: [] })
-    }
-    buckets.get(id).items.push(item)
+    const bucket = buckets.get(id)
+    if (bucket) bucket.items.push(item)
+    else loose.push(item)
   }
-  return [...buckets.values()].filter((group) => group.items.length)
+  return {
+    groups: [...buckets.values()].filter((group) => group.items.length),
+    loose,
+  }
 }
 
 function latestNotePreview(item) {
@@ -584,6 +589,7 @@ function shortAuthor(value) {
 function CardsLane({
   items,
   editors,
+  groupEditors,
   days,
   compact,
   groupByEditor,
@@ -629,9 +635,10 @@ function CardsLane({
     return <div className={wide ? 'edit-tracker-unassigned-grid' : 'edit-tracker-day-cards'}>{items.map(renderCard)}</div>
   }
 
-  const groups = groupItemsByEditor(items, editors)
+  const { groups, loose } = groupItemsByEditor(items, groupEditors || editors)
   return (
     <div className={wide ? 'edit-tracker-unassigned-groups' : 'edit-tracker-day-cards'}>
+      {loose.map(renderCard)}
       {groups.map((group) => {
         const hours = group.items.reduce((sum, item) => sum + (Number(item.edit_hours) || 0), 0)
         return (

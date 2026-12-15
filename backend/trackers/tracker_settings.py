@@ -422,12 +422,28 @@ def _legacy_slots_for_week(client: dict | None, year: int, month: int, week: int
     return normalize_deliverables(client.get("tracker_deliverables") if isinstance(client, dict) else None)
 
 
+def slots_allowed_for_plan(client: dict | None, slots: list[dict] | None) -> list[dict]:
+    from backend.tg.plans import resolve_plan
+
+    allowed = set(resolve_plan(client).deliverable_counts or ())
+    kept = []
+    for item in slots or []:
+        slot = normalize_slot(item)
+        if not slot:
+            continue
+        card_type = slot_to_card_type(slot)
+        count_key = "short_video" if card_type == "short" else "long_video" if card_type == "long_video" else card_type
+        if count_key in allowed:
+            kept.append(dict(slot))
+    return kept
+
+
 def slots_for_week(client: dict | None, year: int, month: int, week: int) -> list[dict]:
     if week_is_before_start(client, year, month, week):
         return []
     planned = week_slot_plan_for(client, year, month, week)
     if planned is not None:
-        return planned
+        return slots_allowed_for_plan(client, planned)
     week_i = int(week)
     if is_monthly_deliverables(client) and 1 <= week_i <= WEEKS_IN_TRACKER_MONTH:
         shares = clip_shares_for_start(
@@ -436,8 +452,8 @@ def slots_for_week(client: dict | None, year: int, month: int, week: int) -> lis
             year,
             month,
         )
-        return [dict(slot) for slot in shares[week_i - 1]]
-    return _legacy_slots_for_week(client, year, month, week)
+        return slots_allowed_for_plan(client, shares[week_i - 1])
+    return slots_allowed_for_plan(client, _legacy_slots_for_week(client, year, month, week))
 
 
 def current_week_tuple(today: date | None = None) -> tuple[int, int, int]:

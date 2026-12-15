@@ -54,6 +54,9 @@ class ClientSummary(BaseModel):
     # Public channel URL/@handle for keyword planning (no OAuth)
     reference_youtube_channel: Optional[str] = None
     profession: str = "doctor"
+    plan: str = "doctor_organic"
+    plan_profile: dict = Field(default_factory=dict)
+    verification_date: Optional[str] = None
     migrated_from_plug: Optional[str] = None
     capabilities: dict = Field(default_factory=dict)
     youtube_languages: List[dict] = []
@@ -156,12 +159,14 @@ class ClientUpdateRequest(BaseModel):
     reference_youtube_channel: Optional[str] = None
     ai_videos_started_from: Optional[str] = None
     onboarding_date: Optional[str] = None
+    verification_date: Optional[str] = None
     tracker_start_year: Optional[int] = None
     tracker_start_month: Optional[int] = None
     tracker_start_week: Optional[int] = None
     tracker_deliverables: Optional[List[TrackerDeliverableSlot]] = None
     is_active: Optional[bool] = None
     profession: Optional[str] = None
+    plan: Optional[str] = None
     topics: Optional[List[TopicItem]] = None
 
 
@@ -1279,12 +1284,28 @@ class TrackerSheetAllRow(BaseModel):
     tone: str = "pending"
     content_type: str = ""
     task_id: str = ""
+    home_section: str = "weekly"
+
+
+class TrackerSheetMonthlyClient(BaseModel):
+    client_id: str
+    name: str = ""
+    onboarding_date: str = ""
+    verification_date: str = ""
+    cycle_index: int = 1
+    cycle_start: str = ""
+    cycle_end: str = ""
+    total: int = 0
+    ideal: int = 0
+    completed: int = 0
+    process: int = 0
 
 
 class TrackerSheetAllResponse(BaseModel):
     year: int
     month: int
     rows: List[TrackerSheetAllRow] = []
+    monthly_clients: List[TrackerSheetMonthlyClient] = []
 
 
 class ContentVideoPostedUrl(BaseModel):

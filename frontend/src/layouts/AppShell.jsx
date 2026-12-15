@@ -1,12 +1,13 @@
 import { NavLink, Navigate, Outlet, useNavigate } from 'react-router-dom'
 import BrandLockup from '../components/BrandLockup'
 import { useAuth } from '../context/AuthContext'
-import { homeFor } from '../utils/clientHome'
+import { homeFor, isRosterEditor } from '../utils/clientHome'
 
 export default function AppShell() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
-  const isEditor = user?.type === 'editor'
+  const isEditor = isRosterEditor(user)
+  const roleLabel = user?.type === 'freelancer' ? 'Freelancer' : isEditor ? 'Editor' : 'Internal'
 
   if (user?.type === 'client') {
     return <Navigate to={homeFor(user)} replace />
@@ -21,7 +22,7 @@ export default function AppShell() {
     <div className="dashboard">
       <aside className="sidebar sidebar-compact card">
         <div className="sidebar-header">
-          <BrandLockup subtitle={isEditor ? 'Editor workspace' : 'Internal workspace'} />
+          <BrandLockup subtitle={isEditor ? `${roleLabel} workspace` : 'Internal workspace'} />
         </div>
 
         <div className="user-profile">
@@ -30,7 +31,7 @@ export default function AppShell() {
           </div>
           <div className="user-info">
             <h4>{user?.username || user?.email || 'User'}</h4>
-            <p className="role">{isEditor ? 'Editor' : 'Internal'}</p>
+            <p className="role">{roleLabel}</p>
           </div>
         </div>
 

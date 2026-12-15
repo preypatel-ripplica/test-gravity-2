@@ -1,27 +1,13 @@
 import { Link, useParams } from 'react-router-dom'
 import Breadcrumbs from '../components/Breadcrumbs'
-import { hasStaticDeliverable, hasVideoDeliverable } from '../components/tracker/trackerUtils'
 import { useAuth } from '../context/AuthContext'
-import { DOMAINS, hasDomainAccess, hasTrackerAccess, isSimplifiedWorkspaceUser } from '../utils/access'
+import { clientWorkspace } from '../utils/workspace'
 
 export default function ClientHub() {
   const { clientId } = useParams()
   const { user } = useAuth()
   const client = (user?.clients || []).find((c) => c.id === clientId)
-  const isClientUser = user?.type === 'client'
-  const simplified = isSimplifiedWorkspaceUser(user)
-  // Staff still gate Videos/Statics on deliverables. Self-serve clients only need domain access
-  // (signup used to create empty deliverables, which hid both workspaces).
-  const showVideos =
-    hasDomainAccess(client, DOMAINS.VIDEOS) &&
-    (isClientUser || hasVideoDeliverable(client?.tracker_deliverables))
-  const showStatics =
-    hasDomainAccess(client, DOMAINS.SOCIALMEDIA) &&
-    (isClientUser || hasStaticDeliverable(client?.tracker_deliverables))
-  const showWebsite = !isClientUser && hasDomainAccess(client, DOMAINS.WEBSITE)
-  const showGbp = !isClientUser
-  const showTracker = !simplified && hasTrackerAccess(client)
-  const showWhatsApp = !isClientUser && !simplified
+  const space = clientWorkspace(client, user)
 
   return (
     <>
@@ -52,7 +38,7 @@ export default function ClientHub() {
           <span className="btn btn-primary btn-sm">Open Profile</span>
         </Link>
 
-        {showVideos ? (
+        {space.videos ? (
         <Link to={`/clients/${clientId}/videos`} className="workspace-card card">
           <div className="workspace-card-icon videos">
             <i className="fa-solid fa-play" />
@@ -65,7 +51,7 @@ export default function ClientHub() {
         </Link>
         ) : null}
 
-        {showStatics ? (
+        {space.statics ? (
         <Link to={`/clients/${clientId}/social`} className="workspace-card card">
           <div className="workspace-card-icon statics">
             <i className="fa-solid fa-image" />
@@ -78,7 +64,7 @@ export default function ClientHub() {
         </Link>
         ) : null}
 
-        {showTracker ? (
+        {space.tracker ? (
         <Link to={`/clients/${clientId}/tracker`} className="workspace-card card">
           <div className="workspace-card-icon tracker">
             <i className="fa-solid fa-calendar-week" />
@@ -91,7 +77,7 @@ export default function ClientHub() {
         </Link>
         ) : null}
 
-        {showWebsite ? (
+        {space.website ? (
         <Link to={`/clients/${clientId}/website`} className="workspace-card card">
           <div className="workspace-card-icon website">
             <i className="fa-solid fa-globe" />
@@ -104,7 +90,7 @@ export default function ClientHub() {
         </Link>
         ) : null}
 
-        {showGbp ? (
+        {space.gbp ? (
         <Link to={`/clients/${clientId}/gbp`} className="workspace-card card">
           <div className="workspace-card-icon gbp">
             <i className="fa-solid fa-store" />
@@ -117,7 +103,7 @@ export default function ClientHub() {
         </Link>
         ) : null}
 
-        {showWhatsApp ? (
+        {space.whatsapp ? (
           <Link to="/bot" className="workspace-card card">
             <div className="workspace-card-icon whatsapp">
               <i className="fa-brands fa-whatsapp" />

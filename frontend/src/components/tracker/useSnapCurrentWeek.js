@@ -5,11 +5,12 @@ import { todayParts } from './trackerUtils'
 function weekFromSearch(searchParams, today) {
   const year = Number(searchParams.get('year'))
   const month = Number(searchParams.get('month'))
-  const week = Number(searchParams.get('week'))
+  const rawWeek = searchParams.get('week')
+  const week = rawWeek == null || rawWeek === '' ? today.week : Number(rawWeek)
   return {
     year: year >= 2000 && year <= 2100 ? year : today.year,
     month: month >= 1 && month <= 12 ? month : today.month,
-    week: week >= 1 && week <= 4 ? week : today.week,
+    week: week === 0 || (week >= 1 && week <= 4) ? week : today.week,
     cardId: searchParams.get('card') || '',
   }
 }

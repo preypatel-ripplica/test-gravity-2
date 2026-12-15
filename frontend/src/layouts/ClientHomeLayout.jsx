@@ -3,10 +3,9 @@ import { Outlet, useNavigate, useParams } from 'react-router-dom'
 import api from '../api'
 import BrandLockup from '../components/BrandLockup'
 import { NavItem, NavSection } from '../components/NavSection'
-import { hasStaticDeliverable, hasVideoDeliverable } from '../components/tracker/trackerUtils'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
-import { DOMAINS, hasDomainAccess, hasTrackerAccess, isSimplifiedWorkspaceUser } from '../utils/access'
+import { clientWorkspace } from '../utils/workspace'
 
 export default function ClientHomeLayout() {
   const { clientId } = useParams()
@@ -53,18 +52,7 @@ export default function ClientHomeLayout() {
   }
 
   const base = `/clients/${clientId}`
-  const isClientUser = user?.type === 'client'
-  const simplified = isSimplifiedWorkspaceUser(user)
-  const showVideos =
-    hasDomainAccess(client, DOMAINS.VIDEOS) &&
-    (isClientUser || hasVideoDeliverable(client?.tracker_deliverables))
-  const showStatics =
-    hasDomainAccess(client, DOMAINS.SOCIALMEDIA) &&
-    (isClientUser || hasStaticDeliverable(client?.tracker_deliverables))
-  const showWebsite = !isClientUser && hasDomainAccess(client, DOMAINS.WEBSITE)
-  const showGbp = !isClientUser
-  const showTracker = !simplified && hasTrackerAccess(client)
-  const showWhatsApp = !isClientUser && !simplified
+  const space = clientWorkspace(client, user)
 
   return (
     <div className="dashboard">
@@ -96,32 +84,32 @@ export default function ClientHomeLayout() {
             <NavItem to={`${base}/profile`} icon={<i className="fa-solid fa-id-card" />}>
               Profile
             </NavItem>
-            {showVideos ? (
+            {space.videos ? (
               <NavItem to={`${base}/videos`} icon={<i className="fa-solid fa-play" />}>
                 Videos
               </NavItem>
             ) : null}
-            {showStatics ? (
+            {space.statics ? (
               <NavItem to={`${base}/social`} icon={<i className="fa-solid fa-image" />}>
                 Static Posts
               </NavItem>
             ) : null}
-            {showTracker ? (
+            {space.tracker ? (
               <NavItem to={`${base}/tracker`} icon={<i className="fa-solid fa-calendar-week" />}>
                 Tracker
               </NavItem>
             ) : null}
-            {showWebsite ? (
+            {space.website ? (
               <NavItem to={`${base}/website`} icon={<i className="fa-solid fa-globe" />}>
                 Website
               </NavItem>
             ) : null}
-            {showGbp ? (
+            {space.gbp ? (
               <NavItem to={`${base}/gbp`} icon={<i className="fa-solid fa-store" />}>
                 Google Business
               </NavItem>
             ) : null}
-            {showWhatsApp ? (
+            {space.whatsapp ? (
               <NavItem to="/bot" icon={<i className="fa-brands fa-whatsapp" />}>
                 WhatsApp
               </NavItem>

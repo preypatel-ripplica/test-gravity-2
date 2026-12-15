@@ -103,6 +103,7 @@ def flatten_weekly_rows(
             if allowed is not None and card_type not in allowed:
                 continue
             stage = str(card.get("stage") or "planned").strip()
+            title = str(card.get("title") or "").strip()
             # Lazy import avoids circular import with tracker_settings.
             from backend.trackers.tracker_settings import normalize_marking
 
@@ -116,6 +117,8 @@ def flatten_weekly_rows(
                     "content_type_label": TYPE_LABELS.get(
                         card_type, card_type or "Unknown"
                     ),
+                    "title": title,
+                    "planned_edit_date": str(card.get("planned_edit_date") or "").strip()[:10],
                     "stage": stage,
                     "stage_label": stage_label(stage, audience_noun),
                     "marking": marking,

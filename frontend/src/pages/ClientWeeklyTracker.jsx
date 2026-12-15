@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useOutletContext } from 'react-router-dom'
 import Breadcrumbs from '../components/Breadcrumbs'
+import TrackerDefaultEditor from '../components/tracker/TrackerDefaultEditor'
 import TrackerMonthPicker from '../components/tracker/TrackerMonthPicker'
 import TrackerViewSwitch from '../components/tracker/TrackerViewSwitch'
 import TrackerWeekBoard from '../components/tracker/TrackerWeekBoard'
@@ -10,15 +11,28 @@ import {
   formatChipRange,
   isBeforeTrackerStart,
   monthLabel,
+  onboardingWeekChip,
   weekRanges,
 } from '../components/tracker/trackerUtils'
 import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
+import { isRosterEditor } from '../utils/clientHome'
+
+function OnboardingWeekMark({ client }) {
+  const chip = onboardingWeekChip(client)
+  if (!chip) return null
+  return (
+    <span className="onboard-week-chip" title={chip.title}>
+      {chip.label}
+    </span>
+  )
+}
 
 export default function ClientWeeklyTracker() {
-  const { client, clientId, isEditor } = useOutletContext()
+  const { client, clientId } = useOutletContext()
   const { token, user } = useAuth()
+  const isEditor = isRosterEditor(user)
   const isClient = user?.type === 'client'
   const { toast } = useUI()
   const { today, year, month, week, setYear, setMonth, setWeek, focusCardId } = useSnapCurrentWeek()
@@ -81,34 +95,36 @@ export default function ClientWeeklyTracker() {
   }
 
   const isCurrentMonth = year === today.year && month === today.month
+  const crumbs = isEditor
+    ? [
+        { label: 'Edit tracker', to: '/edit-tracker' },
+        { label: client?.name || 'Assigned work', chip: <OnboardingWeekMark client={client} /> },
+      ]
+    : [
+        { label: 'Clients', to: '/clients' },
+        { label: client?.name || 'Client', to: `/clients/${clientId}`, chip: <OnboardingWeekMark client={client} /> },
+        { label: 'Default trackers' },
+      ]
 
   return (
     <div className="weekly-tracker-page">
       <header className="content-header">
         <div className="greeting">
-          <Breadcrumbs
-            items={isEditor
-              ? [
-                  { label: 'Edit tracker', to: '/edit-tracker' },
-                  { label: client?.name || 'Assigned work' },
-                ]
-              : [
-                  { label: 'Clients', to: '/clients' },
-                  { label: client?.name || 'Client', to: `/clients/${clientId}` },
-                  { label: 'Default trackers' },
-                ]}
-          />
+          <Breadcrumbs items={crumbs} />
           {isEditor ? null : <TrackerViewSwitch clientId={clientId} />}
           <div className="tracker-month-nav">
             <h1>{monthLabel(year, month)}</h1>
-            <div className="tracker-month-switch">
-              <button type="button" className="tracker-month-step" onClick={() => shiftMonth(-1)} aria-label="Previous month">
-                <i className="fa-solid fa-chevron-left" />
-              </button>
-              <TrackerMonthPicker year={year} month={month} onSelect={applyMonth} />
-              <button type="button" className="tracker-month-step" onClick={() => shiftMonth(1)} aria-label="Next month">
-                <i className="fa-solid fa-chevron-right" />
-              </button>
+            <div className="tracker-month-tools">
+              <div className="tracker-month-switch">
+                <button type="button" className="tracker-month-step" onClick={() => shiftMonth(-1)} aria-label="Previous month">
+                  <i className="fa-solid fa-chevron-left" />
+                </button>
+                <TrackerMonthPicker year={year} month={month} onSelect={applyMonth} />
+                <button type="button" className="tracker-month-step" onClick={() => shiftMonth(1)} aria-label="Next month">
+                  <i className="fa-solid fa-chevron-right" />
+                </button>
+              </div>
+              <TrackerDefaultEditor client={client} clientId={clientId} />
             </div>
           </div>
           <p>
@@ -127,41 +143,40 @@ export default function ClientWeeklyTracker() {
             : 'the selected start week'}
           . Pick that month to see cards.
         </p>
-      ) : null}
-
-      <div className="tracker-week-row">
-        {ranges.map((range) => {
-          const summary = weekSummaries[range.week] || EMPTY_WEEK_SUMMARY
-          const isNow = isCurrentMonth && today.week === range.week
-          return (
-            <button
-              type="button"
-              key={range.week}
-              className={`tracker-week-chip${week === range.week ? ' is-active' : ''}`}
-              onClick={() => setWeek(range.week)}
-            >
-              <div className="tracker-week-chip-top">
-                <strong>Week {range.week}</strong>
-                {isNow ? <span className="tracker-now">NOW</span> : null}
-              </div>
-              <small>{formatChipRange(year, month, range.start, range.end)}</small>
-              <em>{`${summary.out}/${summary.total} out`}</em>
-            </button>
-          )
-        })}
-      </div>
-
-      {ranges.length ? (
-        <TrackerWeekBoard
-          clientId={clientId}
-          client={client}
-          year={year}
-          month={month}
-          week={week}
-          focusCardId={focusCardId}
-          onSummaryChange={handleBoardSummary}
-        />
-      ) : null}
+      ) : (
+        <>
+          <div className="tracker-week-row">
+            {ranges.map((range) => {
+              const summary = weekSummaries[range.week] || EMPTY_WEEK_SUMMARY
+              const isNow = isCurrentMonth && today.week === range.week
+              return (
+                <button
+                  type="button"
+                  key={range.week}
+                  className={`tracker-week-chip${week === range.week ? ' is-active' : ''}`}
+                  onClick={() => setWeek(range.week)}
+                >
+                  <div className="tracker-week-chip-top">
+                    <strong>Week {range.week}</strong>
+                    {isNow ? <span className="tracker-now">NOW</span> : null}
+                  </div>
+                  <small>{formatChipRange(year, month, range.start, range.end)}</small>
+                  <em>{`${summary.out}/${summary.total} out`}</em>
+                </button>
+              )
+            })}
+          </div>
+          <TrackerWeekBoard
+            clientId={clientId}
+            client={client}
+            year={year}
+            month={month}
+            week={week}
+            focusCardId={focusCardId}
+            onSummaryChange={handleBoardSummary}
+          />
+        </>
+      )}
     </div>
   )
 }

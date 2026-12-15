@@ -5,6 +5,7 @@ import BrandLockup from '../components/BrandLockup'
 import ConnectionExpiryBanner from '../components/ConnectionExpiryBanner'
 import { NavItem, NavSection } from '../components/NavSection'
 import { useAuth } from '../context/AuthContext'
+import { isRosterEditor } from '../utils/clientHome'
 import { useUI } from '../context/UIContext'
 
 export default function ClientTrackerLayout() {
@@ -12,7 +13,7 @@ export default function ClientTrackerLayout() {
   const { token, user, logout, patchUser } = useAuth()
   const { toast } = useUI()
   const navigate = useNavigate()
-  const isEditor = user?.type === 'editor'
+  const isEditor = isRosterEditor(user)
 
   const client = useMemo(() => {
     const found = (user?.clients || []).find((c) => c.id === clientId) || null

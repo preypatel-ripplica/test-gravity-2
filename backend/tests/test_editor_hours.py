@@ -6,6 +6,7 @@ from backend.trackers.editors import (
     SHORT_HOURS_FIELD_ID,
     SHORT_HOURS_FIELD_LABEL,
     VIDEO_EDITING_TITLE,
+    default_editor_id,
     ensure_editor_sections,
 )
 
@@ -71,3 +72,10 @@ def test_ensure_editor_sections_uses_project_when_field_empty():
     )
     assert _hour_value(next_sections, LONG_HOURS_FIELD_ID) == "4"
     assert _hour_value(next_sections, SHORT_HOURS_FIELD_ID) == "2.5"
+
+
+def test_default_editor_is_only_the_client_default():
+    assert default_editor_id({"video_editor_id": "yash"}, late=True) == "yash"
+    assert default_editor_id({"video_editor_id": "test-editor"}, late=False) == "test-editor"
+    assert default_editor_id({}, late=True) == ""
+    assert default_editor_id({"video_editor_id": "nobody"}, late=True) == ""

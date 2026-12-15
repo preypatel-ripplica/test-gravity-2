@@ -12,6 +12,7 @@ import {
 } from '../components/tracker/trackerUtils'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
+import { isMonthlyPlan, planOf } from '../utils/plans'
 
 const MONTH_OPTIONS = [
   { month: 1, label: 'January', short: 'Jan' },
@@ -135,13 +136,24 @@ function formFromSlots(slots) {
   return form
 }
 
-function slotsFromForm(form) {
+function slotsFromForm(form, allowed) {
+  const counts = new Set(allowed || [])
   const slots = []
-  for (let i = 0; i < Number(form.long_video || 0); i += 1) slots.push({ type: 'video', format: 'long' })
-  for (let i = 0; i < Number(form.short_video || 0); i += 1) slots.push({ type: 'video', format: 'short' })
-  for (let i = 0; i < Number(form.static_post || 0); i += 1) slots.push({ type: 'static_post' })
-  for (let i = 0; i < Number(form.blog || 0); i += 1) slots.push({ type: 'blog' })
-  for (let i = 0; i < Number(form.paid_ads || 0); i += 1) slots.push({ type: 'paid_ads' })
+  if (counts.has('long_video')) {
+    for (let i = 0; i < Number(form.long_video || 0); i += 1) slots.push({ type: 'video', format: 'long' })
+  }
+  if (counts.has('short_video')) {
+    for (let i = 0; i < Number(form.short_video || 0); i += 1) slots.push({ type: 'video', format: 'short' })
+  }
+  if (counts.has('static_post')) {
+    for (let i = 0; i < Number(form.static_post || 0); i += 1) slots.push({ type: 'static_post' })
+  }
+  if (counts.has('blog')) {
+    for (let i = 0; i < Number(form.blog || 0); i += 1) slots.push({ type: 'blog' })
+  }
+  if (counts.has('paid_ads')) {
+    for (let i = 0; i < Number(form.paid_ads || 0); i += 1) slots.push({ type: 'paid_ads' })
+  }
   return slots
 }
 
@@ -179,6 +191,12 @@ export default function ClientDeliverables() {
 
   const [form, setForm] = useState(emptyForm)
   const [onboardingDate, setOnboardingDate] = useState('')
+  const [verificationDate, setVerificationDate] = useState('')
+  const monthly = isMonthlyPlan(client)
+  const plan = planOf(client)
+  const allowedCounts = plan.deliverable_counts || []
+  const allows = (key) => allowedCounts.includes(key)
+  const showOther = allows('static_post') || allows('blog') || allows('paid_ads')
   const [startMonth, setStartMonth] = useState('')
   const [startWeek, setStartWeek] = useState(null)
   const [aiVideosStartedFrom, setAiVideosStartedFrom] = useState(() => currentMonthValue())
@@ -189,6 +207,7 @@ export default function ClientDeliverables() {
     if (!client || client.id !== clientId) return
     setForm(formFromSlots(client.tracker_deliverables))
     setOnboardingDate(client.onboarding_date || '')
+    setVerificationDate(client.verification_date || '')
     setAiVideosStartedFrom(client.ai_videos_started_from || currentMonthValue())
     if (client.tracker_start_year && client.tracker_start_month) {
       setStartMonth(
@@ -249,11 +268,11 @@ export default function ClientDeliverables() {
   async function handleSave(e) {
     e.preventDefault()
     const parsed = parseMonthValue(startMonth)
-    if (startMonth && !parsed) {
+    if (!monthly && startMonth && !parsed) {
       toast('Pick a valid tracker start month', 'error')
       return
     }
-    if (parsed && !weekOptions.some((row) => row.week === Number(startWeek))) {
+    if (!monthly && parsed && !weekOptions.some((row) => row.week === Number(startWeek))) {
       toast('Pick one of the four tracker start weeks', 'error')
       return
     }
@@ -261,8 +280,20 @@ export default function ClientDeliverables() {
     try {
       const payload = {
         onboarding_date: onboardingDate.trim() || '',
-        tracker_deliverables: slotsFromForm(form),
+        tracker_deliverables: slotsFromForm(form, allowedCounts),
         ai_videos_started_from: aiVideosStartedFrom.trim() || null,
+      }
+      if (monthly) {
+        payload.verification_date = verificationDate.trim() || ''
+        const data = await api.updateClient(token, clientId, payload)
+        patchUser({
+          clients: data.clients,
+          active_client_id: data.active_client_id,
+          active_channel_id: data.active_channel_id,
+        })
+        toast('Deliverables saved. Cards are added by hand on the month board.', 'success')
+        setSaving(false)
+        return
       }
       if (parsed) {
         payload.tracker_start_year = parsed.year
@@ -319,25 +350,27 @@ export default function ClientDeliverables() {
           />
           <h1>Deliverables</h1>
           <p>
-            Set how many tracker cards this client gets each month. Long and short videos split
-            together across the four weeks (4 → 1-1-1-1, 6 → 1-2-1-2). If tracker start is week 1,
-            the whole month applies. If they join in week 3, only the second half of that month
-            counts. Past months stay as they were.
+            {monthly
+              ? 'Set the short-video quota for this month. Nothing is created until someone adds a card. Ideal pace starts from the verification date.'
+              : 'Set how many tracker cards this client gets each month. Long and short videos split together across the four weeks (4 → 1-1-1-1, 6 → 1-2-1-2). If tracker start is week 1, the whole month applies. If they join in week 3, only the second half of that month counts. Past months stay as they were.'}
           </p>
         </div>
       </header>
 
       <form className="profile-form card animate-fade-in" onSubmit={handleSave}>
+        {allows('long_video') || allows('short_video') ? (
         <section className="profile-section">
           <h2>Videos</h2>
           <p className="profile-section-desc">
-            Count is how many long and short video cards are created for the month. They split
-            together across the four weeks.
-            {form.long_video + form.short_video
+            {monthly
+              ? 'Total is the number of short videos in the plan. Cards are not created from this count.'
+              : 'Count is how many long and short video cards are created for the month. They split together across the four weeks.'}
+            {!monthly && form.long_video + form.short_video
               ? ` This month by week: ${weekShareCounts(form.long_video + form.short_video).join('-')}.`
               : ''}
           </p>
           <div className="deliverable-count-list">
+            {allows('long_video') ? (
             <CountRow
               label="Long videos"
               hint="Full-length YouTube videos"
@@ -346,44 +379,55 @@ export default function ClientDeliverables() {
               showSplit={false}
               onChange={(value) => setVideoCount('long_video', value)}
             />
+            ) : null}
+            {allows('short_video') ? (
             <CountRow
               label="Short videos"
-              hint="Short-form videos"
+              hint={monthly ? 'Quota for the month. Used as Total on the tracker.' : 'Short-form videos'}
               value={form.short_video}
               max={Math.max(0, MAX_SLOTS_PER_FAMILY - form.long_video)}
               showSplit={false}
               onChange={(value) => setVideoCount('short_video', value)}
             />
+            ) : null}
           </div>
         </section>
+        ) : null}
 
+        {showOther ? (
         <section className="profile-section">
           <h2>Other monthly deliverables</h2>
           <p className="profile-section-desc">
-            Count is how many separate tracker cards are created for the month, then split across
-            the four weeks.
+            Count is how many separate tracker cards are created for the month, then split across the four weeks.
           </p>
           <div className="deliverable-count-list">
+            {allows('static_post') ? (
             <CountRow
               label="Static posts"
               hint="Image posts for Facebook and Instagram"
               value={form.static_post}
               onChange={(value) => setCount('static_post', value)}
             />
+            ) : null}
+            {allows('blog') ? (
             <CountRow
               label="Blogs"
               hint="Written articles for the website"
               value={form.blog}
               onChange={(value) => setCount('blog', value)}
             />
+            ) : null}
+            {allows('paid_ads') ? (
             <CountRow
               label="Paid ads"
               hint="Creatives, balance, next 2 weeks, and results with the client"
               value={form.paid_ads}
               onChange={(value) => setCount('paid_ads', value)}
             />
+            ) : null}
           </div>
         </section>
+        ) : null}
 
         <section className="profile-section">
           <h2>Onboarding date</h2>
@@ -401,6 +445,24 @@ export default function ClientDeliverables() {
           </div>
         </section>
 
+        {monthly ? (
+        <section className="profile-section">
+          <h2>Verification date</h2>
+          <p className="profile-section-desc">
+            Ideal done counts from this day. 15 videos and 4 days after verification means 2 should be edited.
+          </p>
+          <div className="input-group">
+            <label htmlFor="verification-date">Verification date</label>
+            <input
+              id="verification-date"
+              type="date"
+              value={verificationDate}
+              onChange={(e) => setVerificationDate(e.target.value)}
+            />
+          </div>
+        </section>
+        ) : null}
+
         <section className="profile-section">
           <h2>AI videos started from</h2>
           <p className="profile-section-desc">
@@ -417,6 +479,7 @@ export default function ClientDeliverables() {
           </div>
         </section>
 
+        {monthly ? null : (
         <section className="profile-section">
           <h2>Tracker start</h2>
           <p className="profile-section-desc">
@@ -457,6 +520,7 @@ export default function ClientDeliverables() {
             })}
           </div>
         </section>
+        )}
 
         <div className="profile-form-actions" style={{ gap: '12px' }}>
           <button type="submit" className="btn btn-primary" disabled={saving || marking}>
@@ -470,6 +534,7 @@ export default function ClientDeliverables() {
               </>
             )}
           </button>
+          {monthly ? null : (
           <button
             type="button"
             className="btn btn-secondary"
@@ -486,6 +551,7 @@ export default function ClientDeliverables() {
               </>
             )}
           </button>
+          )}
         </div>
       </form>
     </>

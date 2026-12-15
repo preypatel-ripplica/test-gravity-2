@@ -10,7 +10,7 @@ import {
 import { useAuth } from './context/AuthContext'
 import { useUI } from './context/UIContext'
 import { DOMAINS, hasAnyDomainAccess, hasDomainAccess, TRACKER_DOMAINS } from './utils/access'
-import { clientWorkspacePath, homeFor } from './utils/clientHome'
+import { clientWorkspacePath, homeFor, isRosterEditor } from './utils/clientHome'
 import SignupPage from './pages/SignupPage'
 import VerifyEmailPage from './pages/VerifyEmailPage'
 import SetupPage from './pages/SetupPage'
@@ -73,7 +73,7 @@ import WebsiteEntries from './pages/WebsiteEntries'
 import WebsiteMedia from './pages/WebsiteMedia'
 import WebsiteReports from './pages/WebsiteReports'
 import WebsiteDeployment from './pages/WebsiteDeployment'
-import ClientWeeklyTracker from './pages/ClientWeeklyTracker'
+import ClientTrackerPage from './pages/ClientTrackerPage'
 import ClientCustomTracker from './pages/ClientCustomTracker'
 import PocWeeklyTracker from './pages/PocWeeklyTracker'
 import EditTracker from './pages/EditTracker'
@@ -124,7 +124,7 @@ function HomeRedirect() {
 
 function EditorSettingsGuard({ children }) {
   const { user } = useAuth()
-  if (user?.type === 'editor') {
+  if (isRosterEditor(user)) {
     return <Navigate to="/edit-tracker" replace />
   }
   return children
@@ -135,7 +135,7 @@ function InternalOnly({ children }) {
   if (user?.type === 'client') {
     return <Navigate to={clientWorkspacePath(user) || '/client'} replace />
   }
-  if (user?.type === 'editor') {
+  if (isRosterEditor(user)) {
     return <Navigate to="/edit-tracker" replace />
   }
   return children
@@ -212,7 +212,7 @@ function ClientIdGuard({ children }) {
     }
     return children
   }
-  if (user?.type === 'editor') {
+  if (isRosterEditor(user)) {
     return children
   }
   const exists = (user?.clients || []).some((c) => c.id === clientId)
@@ -225,7 +225,7 @@ function ClientIdGuard({ children }) {
 function DomainGuard({ domain, children }) {
   const { clientId } = useParams()
   const { user } = useAuth()
-  if (user?.type === 'editor') {
+  if (isRosterEditor(user)) {
     return <Navigate to="/edit-tracker" replace />
   }
   const client = (user?.clients || []).find((c) => c.id === clientId)
@@ -238,7 +238,7 @@ function DomainGuard({ domain, children }) {
 function AnyDomainGuard({ domains, children }) {
   const { clientId } = useParams()
   const { user } = useAuth()
-  if (user?.type === 'editor') {
+  if (isRosterEditor(user)) {
     return <Navigate to="/edit-tracker" replace />
   }
   const client = (user?.clients || []).find((c) => c.id === clientId)
@@ -455,7 +455,7 @@ export default function App() {
             </RequireAuth>
           }
         >
-          <Route index element={<ClientWeeklyTracker />} />
+          <Route index element={<ClientTrackerPage />} />
           <Route path="custom" element={<ClientCustomTracker />} />
         </Route>
 

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { emptyTask, formatDueDate, sortTasksCompletedLast } from './customTrackerUtils'
+import { emptyTask, formatDueDate, isDuePast, sortTasksCompletedLast } from './customTrackerUtils'
 
-function DuePicker({ value, onChange }) {
+function DuePicker({ value, onChange, late }) {
   const [open, setOpen] = useState(false)
   const wrapRef = useRef(null)
 
@@ -17,7 +17,7 @@ function DuePicker({ value, onChange }) {
     <div className="ct-due" ref={wrapRef}>
       <button
         type="button"
-        className={`ct-due-btn${value ? ' has-date' : ''}`}
+        className={`ct-due-btn${value ? ' has-date' : ''}${late ? ' is-late' : ''}`}
         title={value ? 'Change due date' : 'Set due date'}
         onClick={() => setOpen((v) => !v)}
       >
@@ -93,7 +93,7 @@ function TaskRow({ task, onChange, onRemove }) {
 
   return (
     <div className="ct-task-block">
-      <div className={`ct-task${task.done ? ' is-complete' : ''}`}>
+      <div className={`ct-task${task.done ? ' is-complete' : ''}${!task.done && isDuePast(task.due_date) ? ' is-late' : ''}`}>
         <label className="ct-check">
           <input
             type="checkbox"
@@ -107,7 +107,11 @@ function TaskRow({ task, onChange, onRemove }) {
           placeholder="Task"
           onChange={(event) => onChange({ ...task, title: event.target.value })}
         />
-        <DuePicker value={task.due_date || ''} onChange={(due_date) => onChange({ ...task, due_date })} />
+        <DuePicker
+          value={task.due_date || ''}
+          late={!task.done && isDuePast(task.due_date)}
+          onChange={(due_date) => onChange({ ...task, due_date })}
+        />
         <button
           type="button"
           className={`ct-icon-btn${comment ? ' is-on' : ''}`}

@@ -76,6 +76,7 @@ def _client_row(p: dict, channel_count: int) -> dict:
         "is_active": is_active,
         "status": status,
         "onboarding_date": p.get("onboarding_date"),
+        "verification_date": p.get("verification_date") or None,
         "tracker_start_year": p.get("tracker_start_year"),
         "tracker_start_month": p.get("tracker_start_month"),
         "tracker_start_week": p.get("tracker_start_week"),

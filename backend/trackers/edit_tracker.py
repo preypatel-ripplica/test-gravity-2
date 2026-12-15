@@ -16,9 +16,9 @@ from backend.main.access_guards import (
     require_internal,
 )
 from backend.main.auth import current_user
-from backend.main.db import projects_col, weekly_trackers_col
+from backend.main.db import access_col, projects_col, weekly_trackers_col
 from backend.main.models import ProjectStatus
-from backend.trackers.crudl import STAGES, _ensure_week, _now_iso, _stage_index
+from backend.trackers.crudl import LINK_SHARED_STAGES, STAGES, _ensure_week, _now_iso
 from backend.trackers.editors import (
     EDITOR_FIELD_ID,
     EDITOR_FIELD_LABEL,
@@ -102,17 +102,40 @@ def _is_video(card: dict) -> bool:
 _EDIT_BOARD_LAST_STAGE = "video_edited"
 
 
-def _open_video(card: dict) -> bool:
+def _week_is_late(year: int, month: int, week: int, today: date, project: dict | None = None) -> bool:
+    """Month boards use week 0. Past 30-day cycles are late; the current cycle is not."""
+    if int(week) == 0:
+        from backend.tg.plans import cycle_anchor, cycle_index, cycle_index_from_board
+
+        anchor = cycle_anchor(project)
+        if anchor is not None:
+            return cycle_index_from_board(anchor, year, month) < cycle_index(anchor, today)
+        return (int(year), int(month)) < (today.year, today.month)
+    return week_is_before_current(year, month, week, today)
+
+
+def _open_video(card: dict, project: dict | None = None) -> bool:
     if not isinstance(card, dict) or not _is_video(card):
         return False
     if is_did_not_track(card.get("marking")):
         return False
-    card_type = str(card.get("type") or "")
-    stages = STAGES.get(card_type) or []
-    if _EDIT_BOARD_LAST_STAGE not in stages:
-        return True
     stage = str(card.get("stage") or "planned").strip() or "planned"
-    return _stage_index(card_type, stage) <= _stage_index(card_type, _EDIT_BOARD_LAST_STAGE)
+    if stage in LINK_SHARED_STAGES:
+        return False
+    if project:
+        from backend.tg.plans import card_is_complete
+
+        if card_is_complete(project, card):
+            return False
+    card_type = str(card.get("type") or "")
+    order = STAGES.get(card_type) or []
+    if _EDIT_BOARD_LAST_STAGE not in order:
+        return True
+    try:
+        return order.index(stage) <= order.index(_EDIT_BOARD_LAST_STAGE)
+    except ValueError:
+        # Creator confirm ids are not in the doctor list. Index 0 looked like planned.
+        return False
 
 
 def _hydrate_card(card: dict, project: dict, late: bool, *, fill_editor: bool = True) -> dict:
@@ -128,15 +151,48 @@ def _hydrate_card(card: dict, project: dict, late: bool, *, fill_editor: bool = 
     return next_card
 
 
-def _active_projects() -> list[dict]:
+def _projects_for_auth(auth: dict) -> list[dict]:
+    """Clients this login should see on the edit tracker.
+
+    Internal staff see projects they own or have an access row for.
+    Editors and freelancers have no access rows; their cards are filtered later.
+    """
+    not_deleted = {"$or": [{"deleted_at": None}, {"deleted_at": {"$exists": False}}]}
+    query: dict[str, Any] = {
+        "status": {"$ne": ProjectStatus.ARCHIVED.value},
+        **not_deleted,
+    }
+    if not is_editor(auth):
+        user_id = auth.get("user_id")
+        ids = {
+            row["project_id"]
+            for row in access_col().find({"user_id": user_id}, {"project_id": 1})
+            if row.get("project_id")
+        }
+        for doc in projects_col().find({"owner_user_id": user_id}, {"id": 1}):
+            if doc.get("id"):
+                ids.add(doc["id"])
+        if not ids:
+            return []
+        query["id"] = {"$in": list(ids)}
     return [
         row
-        for row in projects_col().find(
-            {"status": {"$ne": ProjectStatus.ARCHIVED.value}},
-            {"_id": 0},
-        )
+        for row in projects_col().find(query, {"_id": 0})
         if not str(row.get("migrated_from_plug") or "").strip()
     ]
+
+
+def _editors_on_projects(projects: list[dict]) -> list[dict]:
+    """Roster entries that these clients actually have as their default editor."""
+    seen: list[str] = []
+    for project in projects:
+        editor_id = default_editor_id(project, late=False)
+        if editor_id and editor_id not in seen:
+            seen.append(editor_id)
+    rows = [editor_by_id(editor_id) for editor_id in seen]
+    rows = [row for row in rows if row]
+    rows.sort(key=lambda row: (row.get("name") or "").lower())
+    return rows
 
 
 def _shift_week(year: int, month: int, week: int, delta: int = 1) -> tuple[int, int, int]:
@@ -192,7 +248,7 @@ def _week_meta(offset: int, today: date) -> dict:
 def _append_open_cards(items: list[dict], project: dict, doc: dict, late: bool, actor: str) -> None:
     del actor
     for card in doc.get("cards") or []:
-        if not _open_video(card):
+        if not _open_video(card, project):
             continue
         hydrated = _hydrate_card(card, project, late)
         items.append(_item_from_card(project, doc, hydrated, late))
@@ -224,7 +280,13 @@ def _ensure_open_week(
     _append_open_cards(items, project, doc, False, actor)
 
 
-def _collect_items(actor: str, week_offset: int = 0, *, create_missing: bool = False) -> list[dict]:
+def _collect_items(
+    actor: str,
+    week_offset: int = 0,
+    *,
+    create_missing: bool = False,
+    projects: list[dict] | None = None,
+) -> list[dict]:
     today = date.today()
     week_offset = _clamp_week_offset(week_offset)
     current = current_week_tuple(today)
@@ -232,11 +294,15 @@ def _collect_items(actor: str, week_offset: int = 0, *, create_missing: bool = F
     include_late = week_offset == 0
     last = last_ended_week(today) if include_late else None
     items = []
-    for project in _active_projects():
+    for project in projects or []:
         project_id = project.get("id")
         if not project_id:
             continue
         if include_late:
+            from backend.tg.plans import current_cycle_board, resolve_plan
+
+            monthly = not resolve_plan(project).seeds_weekly_cards
+            board_year, board_month = current_cycle_board(project, today)
             for doc in weekly_trackers_col().find({"project_id": project_id}, {"_id": 0}):
                 try:
                     year = int(doc.get("year"))
@@ -244,11 +310,17 @@ def _collect_items(actor: str, week_offset: int = 0, *, create_missing: bool = F
                     week = int(doc.get("week"))
                 except (TypeError, ValueError):
                     continue
-                if week_is_before_start(project, year, month, week):
+                if int(week) != 0 and week_is_before_start(project, year, month, week):
                     continue
-                late = week_is_before_current(year, month, week, today)
+                if monthly and int(week) != 0:
+                    continue
+                late = _week_is_late(year, month, week, today, project)
                 current_week = (year, month, week) == current
-                if not late and not current_week:
+                current_month_board = (
+                    int(week) == 0
+                    and (int(year), int(month)) == (board_year, board_month)
+                )
+                if not late and not current_week and not current_month_board:
                     continue
                 if late and last and (year, month, week) > last:
                     continue
@@ -459,10 +531,11 @@ def _assign(items: list[dict], working: list[date], actor: str) -> list[dict]:
     working_iso = [_iso(day) for day in working]
     grouped: dict[str, list[dict]] = defaultdict(list)
     for item in items:
-        editor_id = item.get("editor_id") or late_editor_id()
+        editor_id = str(item.get("editor_id") or "").strip()
         if not editor_by_id(editor_id):
-            editor_id = late_editor_id()
-            item["editor_id"] = editor_id
+            item["editor_id"] = ""
+            item["planned_edit_date"] = ""
+            continue
         grouped[editor_id].append(item)
 
     for editor_id, rows in grouped.items():
@@ -487,7 +560,14 @@ def _assign(items: list[dict], working: list[date], actor: str) -> list[dict]:
     return items
 
 
-def _board_payload(items: list[dict], *, week_offset: int, working_weekdays: list[int], today: date | None = None) -> dict:
+def _board_payload(
+    items: list[dict],
+    *,
+    week_offset: int,
+    working_weekdays: list[int],
+    today: date | None = None,
+    shown_editors: list[dict] | None = None,
+) -> dict:
     today = today or date.today()
     week_offset = _clamp_week_offset(week_offset)
     weekdays = normalize_working_weekdays(working_weekdays)
@@ -495,16 +575,22 @@ def _board_payload(items: list[dict], *, week_offset: int, working_weekdays: lis
     week_dates = [_iso(day) for day in days]
     wanted = set(weekdays)
     annotated = _annotate_spill(items, week_dates)
-    editors_in_use = []
-    seen = set()
-    for item in annotated:
-        editor_id = item.get("editor_id")
-        if editor_id and editor_id not in seen:
-            seen.add(editor_id)
-            editors_in_use.append(editor_by_id(editor_id) or {"id": editor_id, "name": editor_id})
-    editors_in_use.sort(key=lambda row: (row.get("name") or "").lower())
+    # Dropdowns use the full roster. The tracker tabs use only editors who
+    # are the default on one of this user's projects.
+    editors = editor_list()
+    if shown_editors is None:
+        editors_in_use = []
+        seen = set()
+        for item in annotated:
+            editor_id = item.get("editor_id")
+            if editor_id and editor_id not in seen:
+                seen.add(editor_id)
+                editors_in_use.append(editor_by_id(editor_id) or {"id": editor_id, "name": editor_id})
+        editors_in_use.sort(key=lambda row: (row.get("name") or "").lower())
+    else:
+        editors_in_use = shown_editors
     return {
-        "editors": editor_list(),
+        "editors": editors,
         "week_offset": week_offset,
         "week": _week_meta(week_offset, today),
         "weeks": [_week_meta(0, today), _week_meta(1, today)],
@@ -557,9 +643,16 @@ def edit_tracker_board(body: EditBoardBody | None = None, auth: dict = Depends(c
     actor = auth.get("email") or auth["user_id"]
     week_offset = _clamp_week_offset(body.week_offset if body else 0)
     weekdays = _resolve_weekdays(body)
-    items = _collect_items(actor, week_offset, create_missing=False)
+    projects = _projects_for_auth(auth)
+    items = _collect_items(actor, week_offset, create_missing=False, projects=projects)
     items = _filter_items_for_auth(items, auth)
-    payload = _board_payload(items, week_offset=week_offset, working_weekdays=weekdays)
+    shown = None if scoped_editor_id else _editors_on_projects(projects)
+    payload = _board_payload(
+        items,
+        week_offset=week_offset,
+        working_weekdays=weekdays,
+        shown_editors=shown,
+    )
     payload["scoped_editor_id"] = scoped_editor_id or None
     payload["can_assign"] = not bool(scoped_editor_id)
     payload["can_manage_settings"] = not bool(scoped_editor_id)
@@ -577,9 +670,15 @@ def edit_tracker_assign(body: EditAssignBody, auth: dict = Depends(current_user)
     working = working_dates(weekdays=weekdays, week_offset=week_offset)
     if not working:
         raise HTTPException(400, "Select at least one working day")
-    items = _collect_items(actor, week_offset, create_missing=True)
+    projects = _projects_for_auth(auth)
+    items = _collect_items(actor, week_offset, create_missing=True, projects=projects)
     items = _assign(items, working, actor)
-    return _board_payload(items, week_offset=week_offset, working_weekdays=weekdays)
+    return _board_payload(
+        items,
+        week_offset=week_offset,
+        working_weekdays=weekdays,
+        shown_editors=_editors_on_projects(projects),
+    )
 
 
 def _client_settings_row(project: dict) -> dict:
@@ -681,8 +780,9 @@ def _save_client_prefs(project: dict, body: EditClientPrefsBody) -> dict:
 @router.post("/edit.tracker.settings")
 def edit_tracker_settings(auth: dict = Depends(current_user)):
     require_internal(auth)
-    clients = sorted(_active_projects(), key=lambda row: str(row.get("name") or "").lower())
+    clients = sorted(_projects_for_auth(auth), key=lambda row: str(row.get("name") or "").lower())
     return {
+        # Full roster so a client can be given an editor nobody uses yet.
         "editors": editor_list(),
         "clients": [_client_settings_row(project) for project in clients],
     }
@@ -692,7 +792,7 @@ def edit_tracker_settings(auth: dict = Depends(current_user)):
 def edit_tracker_settings_patch(body: EditClientPrefsBody, auth: dict = Depends(current_user)):
     require_internal(auth)
     project = projects_col().find_one({"id": body.client_id}, {"_id": 0}) or {}
-    if not project:
+    if not project or project.get("id") not in {row.get("id") for row in _projects_for_auth(auth)}:
         raise HTTPException(404, "Client not found")
     if (
         body.video_editor_id is None

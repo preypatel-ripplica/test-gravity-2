@@ -1,7 +1,12 @@
+/** Editors and freelancers share the edit-tracker workspace. */
+export function isRosterEditor(user) {
+  return user?.type === 'editor' || user?.type === 'freelancer'
+}
+
 export function homeFor(user) {
   if (user?.type === 'client' && user.setup_complete === false) return '/setup'
   if (user?.type === 'client') return clientWorkspacePath(user) || '/client'
-  if (user?.type === 'editor') return '/edit-tracker'
+  if (isRosterEditor(user)) return '/edit-tracker'
   if (user?.active_client_id) return `/clients/${user.active_client_id}`
   return '/clients'
 }

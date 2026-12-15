@@ -4954,6 +4954,17 @@ a.plan-item-link {
     flex-wrap: wrap;
 }
 
+.tracker-month-tools {
+    display: flex;
+    align-items: flex-end;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+
+.tracker-month-tools .edit-field {
+    min-width: 196px;
+}
+
 .tracker-month-switch {
     display: inline-flex;
     align-items: stretch;
@@ -4979,6 +4990,16 @@ a.plan-item-link {
 .tracker-month-step:hover {
     background: var(--widget);
     color: var(--primary);
+}
+
+.tracker-month-step:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+.tracker-month-step:disabled:hover {
+    background: var(--surface);
+    color: var(--text);
 }
 
 .tracker-month-step:first-child {
@@ -5228,7 +5249,12 @@ a.plan-item-link {
     background: var(--surface);
 }
 
-.tracker-type-card.is-status-completed { box-shadow: inset 3px 0 0 #059669; }
+.tracker-type-card.is-status-completed,
+.tracker-expanded-card.is-status-completed {
+    background: #f3f7f4;
+}
+
+.tracker-type-card.is-status-completed { box-shadow: inset 3px 0 0 #3a6b4f; }
 .tracker-type-card.is-status-in-progress { box-shadow: inset 3px 0 0 #d97706; }
 .tracker-type-card.is-status-not-started { box-shadow: inset 3px 0 0 #dc2626; }
 .tracker-type-card.is-status-late { box-shadow: inset 3px 0 0 #ea580c; }
@@ -5247,11 +5273,11 @@ a.plan-item-link {
 .tracker-pill-blue { background: #ffe8de; color: #9a3412; }
 .tracker-pill-pink { background: #fce7f3; color: #9d174d; }
 .tracker-pill-gold { background: #fef3c7; color: #92400e; }
-.tracker-pill-green { background: #dcfce7; color: #166534; }
+.tracker-pill-green { background: #e4eee7; color: #3a6b4f; }
 .tracker-pill-missed,
 .tracker-pill-did-not-track,
 .tracker-pill-status-untracked { background: #e2e8f0; color: #475569; }
-.tracker-pill-status-completed { background: #d1fae5; color: #065f46; }
+.tracker-pill-status-completed { background: #e4eee7; color: #3a6b4f; }
 .tracker-pill-status-in-progress { background: #fef3c7; color: #92400e; }
 .tracker-pill-status-not-started { background: #fee2e2; color: #991b1b; }
 .tracker-pill-status-late { background: #ffedd5; color: #9a3412; }
@@ -7511,6 +7537,12 @@ select.input {
     background: var(--primary-light);
 }
 
+.ct-due-btn.is-late,
+.ct-due-btn.is-late.has-date {
+    color: #b42318;
+    background: #fde8e6;
+}
+
 .ct-due-btn:hover {
     color: var(--primary);
     background: var(--primary-light);
@@ -9513,7 +9545,7 @@ select.input {
 }
 
 .all-trackers-list-row.is-completed td {
-    background: var(--success-bg);
+    background: #e4eee7;
 }
 
 .all-trackers-list-row.is-upcoming td {
@@ -9533,7 +9565,7 @@ select.input {
 }
 
 .sheet-table-all tbody tr.all-trackers-list-row.is-completed:hover td {
-    background: #d1fae5;
+    background: #dce8e1;
 }
 
 .sheet-table-all tbody tr.all-trackers-list-row.is-upcoming:hover td {
@@ -9565,8 +9597,29 @@ select.input {
     min-width: 0;
 }
 
+.all-tracker-name-row,
+.breadcrumb-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.onboard-week-chip {
+    flex-shrink: 0;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #f3f0ea;
+    color: #6b645b;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.4;
+    letter-spacing: 0.01em;
+}
+
 .all-tracker-client-link {
     display: block;
+    min-width: 0;
     font-size: 17px;
     font-weight: 800;
     color: inherit;
@@ -9674,8 +9727,8 @@ select.input {
 }
 
 .all-tracker-pending-item.is-completed {
-    background: var(--success-bg);
-    border-color: var(--success-border);
+    background: #e4eee7;
+    border-color: #b7cfc0;
 }
 
 .all-tracker-pending-item.is-upcoming {
@@ -9712,8 +9765,8 @@ select.input {
 }
 
 .all-tracker-pending-item.is-completed.is-custom {
-    background: #ccfbf1;
-    border-color: #2dd4bf;
+    background: #e4eee7;
+    border-color: #b7cfc0;
 }
 
 .all-tracker-pending-item.is-custom:hover {
@@ -9729,7 +9782,7 @@ select.input {
 }
 
 .all-tracker-pending-item.is-completed.is-custom:hover {
-    border-color: #0d9488;
+    border-color: #3a6b4f;
 }
 
 .all-tracker-pending-task-row {
@@ -9762,8 +9815,8 @@ select.input {
 }
 
 .all-tracker-done-badge {
-    color: #047857;
-    background: #d1fae5;
+    color: #3a6b4f;
+    background: #e4eee7;
 }
 
 .all-tracker-pending-meta {
@@ -13813,4 +13866,178 @@ a:hover .all-tracker-open-tab {
         grid-template-columns: 1fr;
     }
 }
+
+.tracker-month-stats {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 0 0 12px;
+}
+
+.all-tracker-card-monthly .tracker-month-stats {
+    margin: 0;
+}
+
+.all-tracker-month-dates {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.tracker-month-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.tracker-month-metrics.is-four {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tracker-month-metrics > div,
+.all-tracker-month-dates > div {
+    min-width: 0;
+    padding: 6px 8px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+}
+
+.all-tracker-month-dates > div {
+    padding: 4px 8px;
+}
+
+.tracker-month-metrics span,
+.all-tracker-month-dates span {
+    display: block;
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-muted);
+}
+
+.all-tracker-month-dates span {
+    font-size: 9px;
+}
+
+.tracker-month-metrics strong,
+.all-tracker-month-dates strong {
+    display: block;
+    margin-top: 2px;
+    font-size: 16px;
+    font-weight: 800;
+    line-height: 1.2;
+}
+
+.all-tracker-month-dates strong {
+    font-size: 13px;
+}
+
+.all-tracker-month-dates .is-total,
+.tracker-month-metrics .is-total {
+    background: #f8f6f4;
+    border-color: #ece8e4;
+    color: var(--text);
+}
+
+.tracker-month-metrics .is-ideal {
+    background: #faf6f0;
+    border-color: #eee8de;
+    color: #5c5a56;
+}
+
+.tracker-month-metrics .is-completed {
+    background: #e4eee7;
+    border-color: #b7cfc0;
+    color: #3a6b4f;
+}
+
+.tracker-month-metrics .is-completed span {
+    color: #3a6b4f;
+}
+
+.tracker-month-metrics .is-process {
+    background: #fff6f1;
+    border-color: #f0e4dc;
+    color: #a14a2a;
+}
+
+.tracker-cycle-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 280px;
+    overflow: auto;
+}
+
+.tracker-cycle-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    width: 100%;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    padding: 8px 10px;
+    cursor: pointer;
+    text-align: left;
+}
+
+.tracker-cycle-cell strong {
+    font-size: 13px;
+}
+
+.tracker-cycle-cell small {
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.tracker-cycle-cell:hover {
+    border-color: var(--primary);
+    background: var(--widget);
+}
+
+.tracker-cycle-cell.is-active {
+    background: var(--primary-light);
+    border-color: var(--primary);
+}
+
+.tracker-cycle-cell.is-current:not(.is-active) {
+    border-color: #b7cfc0;
+}
+
+.all-tracker-month-dates .is-onboarding {
+    background: #fff6f1;
+    border-color: #f0e4dc;
+    color: var(--text);
+}
+
+.all-tracker-month-dates .is-verification {
+    background: #f8f6f4;
+    border-color: #ece8e4;
+    color: var(--text);
+}
+
+.all-trackers-group + .all-trackers-group {
+    margin-top: 36px;
+}
+
+.all-trackers-group-head {
+    margin: 0 0 16px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+}
+
+.all-trackers-group-head h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    color: var(--text);
+}
+
 

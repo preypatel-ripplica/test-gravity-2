@@ -21,18 +21,26 @@ def normalize_profession_key(value: str | None) -> str:
 
 
 def get_profession(client: dict | None):
-    key = normalize_profession_key((client or {}).get("profession"))
+    from backend.tg.plans import content_profession_key
+
+    key = content_profession_key(client)
     cls = PROFESSIONS.get(key) or DoctorProfession
     return cls()
 
 
 def client_profession_fields(project: dict | None) -> dict:
-    """Fields the signed-in client list needs so the UI can follow the profession."""
+    """Fields the signed-in client list needs so the UI can follow the plan."""
+    from backend.tg.plans import resolve_plan
+
     project = project or {}
+    plan = resolve_plan(project)
     profession = get_profession(project)
     mix = project.get("posting_mix")
     return {
         "profession": profession.key,
+        "plan": plan.key,
+        "plan_profile": plan.profile(),
+        "verification_date": project.get("verification_date") or None,
         "niche": project.get("niche"),
         "niche_details": project.get("niche_details") or "",
         "example_topics": list(project.get("example_topics") or []),

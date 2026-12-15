@@ -131,20 +131,17 @@ def _stage_order(card_type: str) -> list[str]:
 
 
 def _bind_project_stages(project_id: str):
-    """Doctor saves keep the existing stage ids. Other professions use their list."""
+    """Doctor weekly cards keep the stored stage ids. Other plans send their list."""
+    from backend.tg.plans import stage_id_orders
     from backend.tg.professions import get_profession
 
-    project = projects_col().find_one({"id": project_id}, {"_id": 0, "profession": 1}) or {}
+    project = projects_col().find_one(
+        {"id": project_id}, {"_id": 0, "profession": 1, "plan": 1}
+    ) or {}
     profession = get_profession(project)
     noun = str(getattr(profession, "audience_noun", "") or "").strip()
     noun_token = _audience_noun.set(noun)
-    if getattr(profession, "key", "doctor") == "doctor":
-        return _stage_orders.set(None), noun_token
-    orders = {
-        card_type: [row["id"] for row in profession.stages(card_type)]
-        for card_type in ("long_video", "short", "static_post", "blog", "paid_ads")
-    }
-    return _stage_orders.set(orders), noun_token
+    return _stage_orders.set(stage_id_orders(project)), noun_token
 
 
 def _reset_bound_stages(tokens) -> None:
@@ -435,6 +432,10 @@ def _validate_month(year: int, month: int) -> None:
 
 def _validate_week(year: int, month: int, week: int) -> None:
     _validate_month(year, month)
+    from backend.tg.plans import MONTH_BOARD_WEEK
+
+    if week == MONTH_BOARD_WEEK:
+        return
     if week < 1 or week > 4:
         raise HTTPException(400, "Week must be 1-4")
 
@@ -643,7 +644,13 @@ def _advance_tracker_stage(card: dict | None) -> None:
         _at_least_stage(card, "posted")
     elif card_type == "blog" and _has_live_destination(card):
         _at_least_stage(card, "published")
-    if str(card.get("stage") or "") == last_id and current != last_id:
+    # Link shared stays a manual confirm. A plan whose last step is Video edited
+    # keeps that step once the file is there.
+    if (
+        str(card.get("stage") or "") == last_id
+        and current != last_id
+        and last_id in LINK_SHARED_STAGES
+    ):
         card["stage"] = stages[-2] if len(stages) > 1 else current
 
 
@@ -939,10 +946,31 @@ def _sync_posted_urls_from_destinations(project_id: str, previous: dict | None, 
 
 
 def _card_is_complete(card: dict) -> bool:
+    """Done = last step for this plan, or either profession's link-shared confirm.
+
+    All-trackers and other callers often have no bound profession list, so they
+    fall back to the doctor ids. Creator cards store link_shared_with_client;
+    treating an unknown id as planned made finished week-1 work look Late.
+    """
+    if not isinstance(card, dict):
+        return False
+    stage = str(card.get("stage") or "")
+    if stage in LINK_SHARED_STAGES:
+        return True
     stages = _stage_order(card.get("type") or "")
     if not stages:
         return False
-    return (card.get("stage") or "") == stages[-1]
+    last = stages[-1]
+    if stage == last:
+        return True
+    if last in LINK_SHARED_STAGES:
+        return False
+    # Monthly shorts stop at video_edited; posted / link-shared still count.
+    full = STAGES.get(card.get("type") or "") or stages
+    try:
+        return full.index(stage) >= full.index(last)
+    except ValueError:
+        return False
 
 
 def _mark_incomplete_untracked(doc: dict, *, by: str = "") -> bool:
@@ -1076,14 +1104,42 @@ def _project_client_view(project: dict) -> dict:
     return project or {}
 
 
+def _apply_plan_cards(project: dict, cards: list[dict]) -> bool:
+    from backend.tg.plans import apply_monthly_card_rules, resolve_plan, stage_rows_for
+
+    plan = resolve_plan(project)
+    if plan.seeds_weekly_cards:
+        return False
+    order = [row["id"] for row in (stage_rows_for(project).get("short") or [])]
+    return apply_monthly_card_rules(cards, plan, short_stage_ids=order)
+
+
 def _ensure_week(project_id: str, year: int, month: int, week: int, actor: str) -> dict:
+    from backend.tg.plans import MONTH_BOARD_WEEK, resolve_plan
+
     project = projects_col().find_one({"id": project_id}, {"_id": 0}) or {}
     client = _project_client_view(project)
-    slots = slots_for_week(client, year, month, week)
+    plan = resolve_plan(project)
+    manual = not plan.seeds_weekly_cards
+    slots = [] if manual else slots_for_week(client, year, month, week)
     ctx = _destination_context(project_id)
     languages = _week_languages(project_id)
     doc_id = weekly_doc_id(project_id, year, month, week)
-    if week_is_before_start(client, year, month, week):
+    if manual and week != MONTH_BOARD_WEEK:
+        return {
+            "id": doc_id,
+            "project_id": project_id,
+            "client_id": project_id,
+            "year": year,
+            "month": month,
+            "week": week,
+            "cards": [],
+            "deliverable_slots": [],
+            "languages": languages,
+            "updated_at": _now_iso(),
+            "updated_by": actor,
+        }
+    if not manual and week_is_before_start(client, year, month, week):
         return {
             "id": doc_id,
             "project_id": project_id,
@@ -1098,12 +1154,12 @@ def _ensure_week(project_id: str, year: int, month: int, week: int, actor: str) 
             "updated_by": actor,
         }
     existing = weekly_trackers_col().find_one({"id": doc_id}, {"_id": 0})
-    before_current = week_is_before_current(year, month, week)
+    before_current = False if manual else week_is_before_current(year, month, week)
     late = before_current
     from backend.trackers.editors import VIDEO_TYPES, default_editor_id, edit_hours_for
 
     if existing:
-        if existing.get("deliverable_slots") is None:
+        if not manual and existing.get("deliverable_slots") is None:
             _stamp_week_slots(existing, slots)
             weekly_trackers_col().update_one(
                 {"id": doc_id},
@@ -1115,11 +1171,13 @@ def _ensure_week(project_id: str, year: int, month: int, week: int, actor: str) 
         for card in existing.get("cards") or []:
             if isinstance(card, dict) and _ensure_card_started(card, languages, mix):
                 changed = True
+        if manual and _apply_plan_cards(project, existing.get("cards") or []):
+            changed = True
         if changed:
             existing["updated_at"] = _now_iso()
             weekly_trackers_col().replace_one({"id": existing["id"]}, existing)
         return existing
-    cards = seed_default_cards(slots)
+    cards = [] if manual else seed_default_cards(slots)
 
     for card in cards:
         _ensure_card_started(card, languages, ctx.get("posting_mix"))
@@ -1146,7 +1204,11 @@ def _ensure_week(project_id: str, year: int, month: int, week: int, actor: str) 
 
 
 def sync_weeks_from_deliverable_change(project_id: str, actor: str, from_week: tuple[int, int, int]) -> None:
+    from backend.tg.plans import resolve_plan
+
     project = projects_col().find_one({"id": project_id}, {"_id": 0}) or {}
+    if not resolve_plan(project).seeds_weekly_cards:
+        return
     client = _project_client_view(project)
     ctx = _destination_context(project_id)
     languages = _week_languages(project_id)
@@ -1177,26 +1239,27 @@ def sync_weeks_from_deliverable_change(project_id: str, actor: str, from_week: t
 
 
 def _profession_stage_catalog(project_id: str) -> dict:
-    from backend.tg.professions import get_profession
+    from backend.tg.plans import stage_rows_for
 
-    project = projects_col().find_one({"id": project_id}, {"_id": 0, "profession": 1}) or {}
-    profession = get_profession(project)
-    return {
-        card_type: profession.stages(card_type)
-        for card_type in ("long_video", "short", "static_post", "blog", "paid_ads")
-    }
+    project = projects_col().find_one(
+        {"id": project_id}, {"_id": 0, "profession": 1, "plan": 1}
+    ) or {}
+    return stage_rows_for(project)
 
 
 def _weekly_response(doc: dict, languages: list[str]) -> dict:
     project_id = doc.get("project_id") or doc.get("client_id")
     cards = _hydrate_cards(project_id, list(doc.get("cards") or []))
     slots = doc.get("deliverable_slots")
-    project = projects_col().find_one({"id": project_id}, {"_id": 0, "name": 1}) or {}
+    project = projects_col().find_one({"id": project_id}, {"_id": 0}) or {}
     from backend.main.config import TRACKER_DELAY_PROOF_REQUIRED
 
     ctx = _destination_context(project_id)
     if ctx["destinations_mode"] == "posting_mix":
         languages = list(ctx["languages"])
+    from backend.tg.plans import board_metrics, resolve_plan
+
+    plan = resolve_plan(project)
     return {
         "tracker": {
             "id": doc.get("id"),
@@ -1217,6 +1280,8 @@ def _weekly_response(doc: dict, languages: list[str]) -> dict:
         "posting_mix": ctx.get("posting_mix"),
         "delay_proof_required": bool(TRACKER_DELAY_PROOF_REQUIRED),
         "stages": _profession_stage_catalog(project_id),
+        "metrics": board_metrics(project, cards),
+        "plan": plan.profile(),
     }
 
 
@@ -1600,7 +1665,12 @@ def weekly_tracker_save(body: WeeklySaveBody, auth: dict = Depends(current_user)
                 if row_id and row_id in kept_ids:
                     continue
                 cards.append(row)
-        if week_is_before_current(body.year, body.month, body.week):
+        from backend.tg.plans import resolve_plan
+
+        saving_plan = resolve_plan(
+            projects_col().find_one({"id": project_id}, {"_id": 0, "plan": 1, "profession": 1}) or {}
+        )
+        if saving_plan.seeds_weekly_cards and week_is_before_current(body.year, body.month, body.week):
             for card in cards:
                 if allowed_types is not None and str(card.get("type") or "") not in allowed_types:
                     continue
@@ -1623,6 +1693,11 @@ def weekly_tracker_save(body: WeeklySaveBody, auth: dict = Depends(current_user)
                 card["delay_recorded_by"] = actor
     from backend.tg.database import ensure_plan_item_for_tracker_card
 
+    from backend.tg.plans import resolve_plan
+
+    plan_project = projects_col().find_one({"id": project_id}, {"_id": 0}) or {}
+    _apply_plan_cards(plan_project, cards)
+    manual_plan = not resolve_plan(plan_project).seeds_weekly_cards
     for card in cards:
         previous = existing_by_id.get(str(card.get("id")))
         apply_card_history(previous, card, by=actor)
@@ -1637,7 +1712,7 @@ def weekly_tracker_save(body: WeeklySaveBody, auth: dict = Depends(current_user)
         "cards": cards,
         "deliverable_slots": (
             existing.get("deliverable_slots")
-            if is_editor(auth)
+            if is_editor(auth) or manual_plan
             else slots_from_card_types(card.get("type") for card in cards)
         ),
         "languages": languages,

@@ -5,6 +5,7 @@ import api from '../api'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
 import { clientWorkspacePath } from '../utils/clientHome'
+import { PLANS, isCreatorPlan, planKey } from '../utils/plans'
 
 const STEPS = ['Details', 'YouTube', 'Instagram', 'Facebook']
 
@@ -17,7 +18,7 @@ export default function SetupPage() {
   const clientId = client?.id || ''
   const [step, setStep] = useState(0)
   const [name, setName] = useState('')
-  const [profession, setProfession] = useState('doctor')
+  const [plan, setPlan] = useState('doctor_organic')
   const [specialty, setSpecialty] = useState('')
   const [website, setWebsite] = useState('')
   const [designation, setDesignation] = useState('')
@@ -35,7 +36,7 @@ export default function SetupPage() {
   useEffect(() => {
     if (!client) return
     setName(client.name || user?.name || '')
-    setProfession(client.profession || 'doctor')
+    setPlan(planKey(client))
     setSpecialty(client.specialty || client.niche || '')
     setWebsite(client.website_url || '')
     setDesignation(client.designation || '')
@@ -107,9 +108,9 @@ export default function SetupPage() {
     try {
       await api.updateClient(token, clientId, {
         name: name.trim(),
-        profession,
-        specialty: profession === 'doctor' ? specialty.trim() : '',
-        niche: profession === 'creator' ? specialty.trim() : '',
+        plan,
+        specialty: isCreatorPlan({ plan }) ? '' : specialty.trim(),
+        niche: isCreatorPlan({ plan }) ? specialty.trim() : '',
         website_url: website.trim(),
         designation: designation.trim(),
       })
@@ -195,14 +196,15 @@ export default function SetupPage() {
                 <input id="setup-name" required value={name} onChange={(event) => setName(event.target.value)} />
               </div>
               <div className="input-group">
-                <label htmlFor="setup-profession">Profession</label>
-                <select id="setup-profession" value={profession} onChange={(event) => setProfession(event.target.value)}>
-                  <option value="doctor">Doctor</option>
-                  <option value="creator">Creator</option>
+                <label htmlFor="setup-plan">Plan</label>
+                <select id="setup-plan" value={plan} onChange={(event) => setPlan(event.target.value)}>
+                  {PLANS.map((row) => (
+                    <option key={row.key} value={row.key}>{row.label}</option>
+                  ))}
                 </select>
               </div>
               <div className="input-group">
-                <label htmlFor="setup-specialty">{profession === 'creator' ? 'Niche' : 'Specialty'}</label>
+                <label htmlFor="setup-specialty">{isCreatorPlan({ plan }) ? 'Niche' : 'Specialty'}</label>
                 <input id="setup-specialty" value={specialty} onChange={(event) => setSpecialty(event.target.value)} />
               </div>
               <div className="input-group">

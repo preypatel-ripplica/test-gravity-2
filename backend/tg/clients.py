@@ -224,6 +224,8 @@ def update_client(
     tracker_deliverables: list | None = None,
     is_active: bool | None = None,
     profession: str | None = None,
+    plan: str | None = None,
+    verification_date: str | None = None,
     topics: list | None = None,
 ) -> dict:
     from backend.main.models import ProjectStatus
@@ -291,6 +293,15 @@ def update_client(
             fields["onboarding_date"] = parse_onboarding_date(onboarding_date)
         except ValueError as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if verification_date is not None:
+        try:
+            text = parse_onboarding_date(verification_date)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="verification_date must be YYYY-MM-DD",
+            ) from exc
+        fields["verification_date"] = text
     if tracker_start_year is not None or tracker_start_month is not None or tracker_start_week is not None:
         if tracker_start_year is None or tracker_start_month is None or tracker_start_week is None:
             raise HTTPException(
@@ -324,18 +335,27 @@ def update_client(
         fields["status"] = (
             ProjectStatus.ACTIVE.value if is_active else ProjectStatus.ARCHIVED.value
         )
-    if profession is not None:
-        from backend.tg.professions import SELECTABLE_PROFESSIONS, normalize_profession_key
+    chosen_plan = plan if plan is not None else profession
+    if chosen_plan is not None:
+        from backend.tg.plans import PLANS, normalize_plan_key
 
-        key = normalize_profession_key(profession)
-        if key not in SELECTABLE_PROFESSIONS:
+        try:
+            key = normalize_plan_key(chosen_plan, strict=True)
+        except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="That profession is not available yet.",
-            )
-        fields["profession"] = key
+                detail="That plan is not available yet.",
+            ) from None
+        chosen = PLANS[key]
+        fields["plan"] = chosen.key
+        fields["profession"] = chosen.profession_key
 
     client = update_client_fields(client_id, username, fields) or {}
+    if sync_deliverables:
+        from backend.tg.plans import resolve_plan
+
+        if not resolve_plan(client).seeds_weekly_cards:
+            sync_deliverables = False
     if sync_deliverables:
         from backend.trackers.crudl import sync_weeks_from_deliverable_change
 

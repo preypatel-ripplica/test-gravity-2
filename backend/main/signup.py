@@ -144,6 +144,7 @@ def create_owned_project(user: dict) -> dict:
         name=str(user.get("name") or "My practice").strip() or "My practice",
         owner_user_id=user["id"],
         profession="doctor",
+        plan="doctor_organic",
         tracker_start_year=year,
         tracker_start_month=month,
         tracker_start_week=week,

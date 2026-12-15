@@ -85,7 +85,10 @@ router = APIRouter(tags=["client"])
 
 
 def _client_to_summary(client: dict) -> schemas.ClientSummary:
+    from backend.tg.plans import resolve_plan
+
     slots = client.get("tracker_deliverables") or []
+    plan = resolve_plan(client)
     return schemas.ClientSummary(
         id=client["id"],
         name=client.get("name") or "Client",
@@ -115,7 +118,10 @@ def _client_to_summary(client: dict) -> schemas.ClientSummary:
         tracker_deliverables_period=client.get("tracker_deliverables_period") or "",
         topics=[schemas.TopicItem(**t) for t in normalize_topics(client.get("topics"))],
         is_active=False if client.get("is_active") is False else True,
-        profession=(client.get("profession") or "doctor"),
+        profession=plan.profession_key,
+        plan=plan.key,
+        plan_profile=plan.profile(),
+        verification_date=client.get("verification_date") or None,
         migrated_from_plug=(client.get("migrated_from_plug") or None),
         capabilities=_profession_capabilities(client),
         youtube_languages=list(client.get("youtube_languages") or []),
@@ -172,6 +178,7 @@ def client_update(
         reference_youtube_channel=body.reference_youtube_channel,
         ai_videos_started_from=body.ai_videos_started_from,
         onboarding_date=body.onboarding_date,
+        verification_date=body.verification_date,
         tracker_start_year=body.tracker_start_year,
         tracker_start_month=body.tracker_start_month,
         tracker_start_week=body.tracker_start_week,
@@ -179,6 +186,7 @@ def client_update(
         is_active=body.is_active,
         topics=topics,
         profession=body.profession,
+        plan=body.plan,
     )
     return _client_list_response(current_user["username"])
 

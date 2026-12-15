@@ -175,7 +175,9 @@ def _client_brief_profile(client: dict) -> tuple[str, str, bool]:
     name = (client.get("doctor_name") or client.get("name") or "").strip()
     specialty = (client.get("specialty") or "").strip()
     niche = (client.get("niche") or "").strip()
-    creator = (client.get("profession") or "").strip().lower() == "creator"
+    from backend.tg.plans import content_profession_key
+
+    creator = content_profession_key(client) == "creator"
     if not specialty:
         specialty = niche
     return name, specialty, creator

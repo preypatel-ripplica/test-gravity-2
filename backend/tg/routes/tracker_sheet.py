@@ -50,8 +50,16 @@ NEXT_WEEK_GREEN_STAGES = {
     "shared_with_doctor",
     "posted",
     "link_shared_with_doctor",
+    "link_shared_with_client",
 }
-VIDEO_TYPES = {"long_video", "short"}
+# Past these, the week's work is already with the doctor or live.
+# An editor day is not the due date, and these stages are not Late.
+HANDOFF_STAGES = {
+    "shared_with_doctor",
+    "yt_metadata_generated",
+    "posted",
+    "published",
+}
 CUSTOM_STATUS_LABELS = {
     "todo": "To do",
     "in_progress": "In progress",
@@ -151,27 +159,10 @@ def _past_week_keys(
     return list(iter_weeks_inclusive(earliest, end))
 
 
-def _next_week_tuple(today: date | None = None) -> tuple[int, int, int]:
-    year, month, week = current_week_tuple(today)
-    later = [item for item in weeks_in_month(year, month) if item > week]
-    if later:
-        return year, month, later[0]
-    month += 1
-    if month > 12:
-        month = 1
-        year += 1
-    available = weeks_in_month(year, month)
-    return year, month, available[0] if available else (year, month, 1)
+def _custom_tone(due_date: str, done: bool, today: date | None = None) -> str:
+    from backend.tg.plans import deadline_tone
 
-
-def _custom_tone(
-    due_date: str, current: tuple[str, str], last: tuple[str, str] | None, done: bool
-) -> str:
-    if done:
-        return "completed"
-    if last and due_date and due_date <= last[1]:
-        return "urgent"
-    return "pending"
+    return deadline_tone(due_date, today, done=done)
 
 
 def _pending_custom_rows(
@@ -179,21 +170,20 @@ def _pending_custom_rows(
     client_name: str,
     doc: dict | None,
     current: tuple[int, int, int],
-    last: tuple[int, int, int] | None,
+    today: date | None = None,
 ) -> list[dict]:
     tasks = _tasks_from_doc(doc)
     href = f"/clients/{client_id}/tracker/custom"
-    current_range = _week_range(*current)
-    last_range = _week_range(*last) if last else None
+    today = today or date.today()
+    year, month, week = current
     rows = []
     for task in tasks:
         title = str(task.get("title") or "").strip()
-        due_date = str(task.get("due_date") or "").strip()
+        due_date = str(task.get("due_date") or "").strip()[:10]
         done = bool(task.get("done"))
         if done:
             continue
-        tone = _custom_tone(due_date, current_range, last_range, done)
-        year, month, week = current if tone != "urgent" else (last or current)
+        tone = _custom_tone(due_date, done, today)
         rows.append(
             {
                 "source": "custom",
@@ -244,6 +234,7 @@ def _weekly_rows_from_doc(
     include_completed: bool,
     open_tone: str,
     types: set[str] | None = None,
+    today: date | None = None,
 ) -> list[dict]:
     if week_is_before_start(client, year, month, week):
         return []
@@ -270,15 +261,24 @@ def _weekly_rows_from_doc(
         if done and not include_completed:
             continue
         label = row.get("content_type_label") or row.get("content_type") or "Task"
+        title = str(row.get("title") or "").strip()
+        task = f"{title} · week {week}" if title else f"{label}-week {week}"
         stage = str(row.get("stage") or "")
+        due = week_end_date(year, month, week)
         if open_tone == "upcoming":
             tone = (
                 "completed"
                 if done or stage in NEXT_WEEK_GREEN_STAGES
                 else "upcoming"
             )
+        elif done:
+            tone = "completed"
+        elif stage in HANDOFF_STAGES:
+            tone = "pending"
         else:
-            tone = "completed" if done else open_tone
+            from backend.tg.plans import deadline_tone
+
+            tone = deadline_tone(due, today)
         status = row.get("stage_label") or _stage_label(stage, noun) or stage
         card_id = str(row.get("card_id") or "").strip()
         href = f"/clients/{client_id}/tracker?year={year}&month={month}&week={week}"
@@ -289,10 +289,10 @@ def _weekly_rows_from_doc(
                 "source": "default",
                 "client_id": client_id,
                 "client_name": client_name,
-                "task": f"{label}-week {week}",
+                "task": task,
                 "status": status,
                 "status_id": row.get("stage") or "",
-                "due_date": week_end_date(year, month, week),
+                "due_date": due,
                 "comment": "",
                 "href": href,
                 "week": week,
@@ -306,6 +306,119 @@ def _weekly_rows_from_doc(
     return rows
 
 
+def _monthly_card_row(client: dict, card: dict, year: int, month: int, today: date, *, done: bool, cycle_index: int = 1) -> dict:
+    from backend.tg.plans import cycle_href, deadline_tone
+
+    client_id = client["id"]
+    name = client.get("name") or "Untitled client"
+    title = str(card.get("title") or "").strip() or "Video"
+    label = title if title.lower().startswith("video") else f"Video {title}"
+    due = str(card.get("planned_edit_date") or "").strip()[:10]
+    card_id = str(card.get("id") or "").strip()
+    href = cycle_href(client_id, cycle_index, card_id)
+    stage = str(card.get("stage") or "")
+    return {
+        "source": "default",
+        "client_id": client_id,
+        "client_name": name,
+        "task": label,
+        "status": "Video edited" if done else (stage_label(stage, "creator") or "In edit"),
+        "status_id": stage,
+        "due_date": due,
+        "comment": "",
+        "href": href,
+        "week": 0,
+        "year": year,
+        "month": month,
+        "completed": done,
+        "tone": "completed" if done else deadline_tone(due, today),
+        "content_type": "short",
+        "task_id": "",
+        "home_section": "monthly",
+    }
+
+
+def _short_stage_reached(client: dict, card: dict) -> bool:
+    from backend.tg.plans import card_is_complete
+
+    return card.get("type") == "short" and card_is_complete(client, card)
+
+
+def _monthly_home_section(clients: list[dict], today: date) -> tuple[list[dict], list[dict]]:
+    from backend.tg.plans import (
+        MONTH_BOARD_WEEK,
+        board_metrics,
+        cycle_anchor,
+        cycle_bounds,
+        cycle_index,
+        current_cycle_board,
+    )
+    from backend.trackers.tracker_settings import is_did_not_track
+
+    if not clients:
+        return [], []
+    ids = []
+    boards = {}
+    for client in clients:
+        year, month = current_cycle_board(client, today)
+        boards[client["id"]] = (year, month)
+        ids.append(weekly_tracker_doc_id(client["id"], year, month, MONTH_BOARD_WEEK))
+    docs = fetch_weekly_trackers_by_ids(ids)
+    custom_docs = fetch_custom_trackers_by_client_ids([client["id"] for client in clients])
+    current = current_week_tuple(today)
+    rows: list[dict] = []
+    summaries: list[dict] = []
+    for client in clients:
+        client_id = client["id"]
+        name = client.get("name") or "Untitled client"
+        year, month = boards[client_id]
+        doc = docs.get(weekly_tracker_doc_id(client_id, year, month, MONTH_BOARD_WEEK)) or {}
+        cards = [card for card in (doc.get("cards") or []) if isinstance(card, dict)]
+        metrics = board_metrics(client, cards, today) or {
+            "total": 0,
+            "ideal": 0,
+            "completed": 0,
+            "process": 0,
+        }
+        anchor = cycle_anchor(client)
+        index = cycle_index(anchor, today) if anchor else 1
+        start, end = cycle_bounds(anchor, index) if anchor else (None, None)
+        summaries.append(
+            {
+                "client_id": client_id,
+                "name": name,
+                "onboarding_date": str(client.get("onboarding_date") or ""),
+                "verification_date": str(client.get("verification_date") or ""),
+                "cycle_index": index,
+                "cycle_start": start.isoformat() if start else "",
+                "cycle_end": end.isoformat() if end else "",
+                **metrics,
+            }
+        )
+        shorts = [
+            card
+            for card in cards
+            if card.get("type") == "short" and not is_did_not_track(card.get("marking"))
+        ]
+        done = [card for card in shorts if _short_stage_reached(client, card)]
+        if done:
+            last_card = max(
+                done,
+                key=lambda card: str(card.get("completed_at") or card.get("created_at") or ""),
+            )
+            rows.append(_monthly_card_row(client, last_card, year, month, today, done=True, cycle_index=index))
+        for card in shorts:
+            if _short_stage_reached(client, card):
+                continue
+            rows.append(_monthly_card_row(client, card, year, month, today, done=False, cycle_index=index))
+        for custom in _pending_custom_rows(
+            client_id, name, custom_docs.get(client_id), current, today
+        ):
+            custom["home_section"] = "monthly"
+            rows.append(custom)
+    return rows, summaries
+
+
 @router.post("/tracker.sheet.all", response_model=schemas.TrackerSheetAllResponse)
 def tracker_sheet_all(
     body: schemas.TrackerSheetAllRequest,
@@ -316,16 +429,19 @@ def tracker_sheet_all(
     today = date.today()
     current = current_week_tuple(today)
     last = last_ended_week(today)
-    nxt = _next_week_tuple(today)
     if last == current:
         last = None
-    clients = [
+    from backend.tg.plans import resolve_plan
+
+    listed = [
         client
         for client in list_clients_for_user(username, with_topics=False)
         if client.get("is_active") is not False and not is_plug_migrated(client)
     ]
+    clients = [client for client in listed if resolve_plan(client).home_section != "monthly"]
+    monthly_listed = [client for client in listed if resolve_plan(client).home_section == "monthly"]
     past_weeks = _past_week_keys(current, last, clients)
-    week_keys = list(dict.fromkeys([current, nxt, *past_weeks]))
+    week_keys = list(dict.fromkeys([current, *past_weeks]))
     client_ids = [client["id"] for client in clients]
     weekly_docs = fetch_weekly_trackers_by_ids(
         [
@@ -342,7 +458,6 @@ def tracker_sheet_all(
         client_name = client.get("name") or "Untitled client"
         allowed_types = _allowed_card_types_for_user(user_id, client_id)
         current_doc = weekly_docs.get(weekly_tracker_doc_id(client_id, *current))
-        next_doc = weekly_docs.get(weekly_tracker_doc_id(client_id, *nxt))
         rows.extend(
             _weekly_rows_from_doc(
                 client,
@@ -351,42 +466,29 @@ def tracker_sheet_all(
                 include_completed=True,
                 open_tone="pending",
                 types=allowed_types,
+                today=today,
             )
         )
         for past in past_weeks:
             past_doc = weekly_docs.get(weekly_tracker_doc_id(client_id, *past))
             rows.extend(
-                _weekly_rows_from_doc(
-                    client,
-                    past_doc,
-                    *past,
-                    include_completed=False,
-                    open_tone="urgent",
-                    types=allowed_types,
-                )
+                    _weekly_rows_from_doc(
+                        client,
+                        past_doc,
+                        *past,
+                        include_completed=False,
+                        open_tone="pending",
+                        types=allowed_types,
+                        today=today,
+                    )
             )
         rows.extend(
             _pending_custom_rows(
-                client_id, client_name, custom_docs.get(client_id), current, last
+                client_id, client_name, custom_docs.get(client_id), current, today
             )
         )
-        # Upcoming week: keep the old video-only preview when the user has videos;
-        # otherwise show only types they can access (e.g. blogs for website).
-        upcoming_types = (
-            VIDEO_TYPES
-            if allowed_types is None
-            else (VIDEO_TYPES & allowed_types) or allowed_types
-        )
-        rows.extend(
-            _weekly_rows_from_doc(
-                client,
-                next_doc,
-                *nxt,
-                include_completed=True,
-                open_tone="upcoming",
-                types=upcoming_types,
-            )
-        )
+    monthly_rows, monthly_clients = _monthly_home_section(monthly_listed, today)
+    rows.extend(monthly_rows)
     tone_rank = {"urgent": 0, "pending": 1, "completed": 2}
     rows.sort(
         key=lambda row: (
@@ -395,7 +497,12 @@ def tracker_sheet_all(
             (row.get("client_name") or "").lower(),
         )
     )
-    return {"year": current[0], "month": current[1], "rows": rows}
+    return {
+        "year": current[0],
+        "month": current[1],
+        "rows": rows,
+        "monthly_clients": monthly_clients,
+    }
 
 
 @router.post("/tracker.sheet.weekly")

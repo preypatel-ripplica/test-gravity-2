@@ -39,7 +39,7 @@ export default function TrackerMonthPicker({ year, month, onSelect }) {
         {monthLabel(year, month)}
         <i className={`fa-solid ${open ? 'fa-chevron-up' : 'fa-chevron-down'}`} />
       </button>
-      {open && (
+      {open ? (
         <div className="tracker-month-popover">
           <div className="tracker-month-year-row">
             <button type="button" className="tracker-icon-btn" onClick={() => setViewYear((value) => value - 1)} aria-label="Previous year">
@@ -51,8 +51,8 @@ export default function TrackerMonthPicker({ year, month, onSelect }) {
             </button>
           </div>
           <div className="tracker-month-grid">
-            {MONTH_NAMES.map((name, index) => {
-              const value = index + 1
+            {MONTH_NAMES.map((name, offset) => {
+              const value = offset + 1
               const active = viewYear === year && value === month
               return (
                 <button
@@ -70,7 +70,7 @@ export default function TrackerMonthPicker({ year, month, onSelect }) {
             })}
           </div>
         </div>
-      )}
+      ) : null}
     </div>
   )
 }

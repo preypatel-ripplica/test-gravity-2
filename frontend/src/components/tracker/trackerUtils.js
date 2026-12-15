@@ -43,27 +43,40 @@ export function isDidNotTrack(value) {
   return normalizeMarking(value) === MARKING_DID_NOT_TRACK
 }
 
+const HANDOFF_STAGES = new Set([
+  'shared_with_doctor',
+  'yt_metadata_generated',
+  'posted',
+  'published',
+])
+
+function cardDueDate(card, weekContext) {
+  const year = Number(weekContext?.year)
+  const month = Number(weekContext?.month)
+  const week = Number(weekContext?.week)
+  if (year && month && week >= 1 && week <= 4) {
+    const range = weekRanges(year, month).find((row) => row.week === week)
+    if (range) {
+      return `${year}-${String(month).padStart(2, '0')}-${String(range.end).padStart(2, '0')}`
+    }
+  }
+  return String(card?.due_date || card?.planned_edit_date || '').slice(0, 10)
+}
+
 export function cardStatus(card, weekContext) {
   if (isDidNotTrack(card?.marking)) {
     return { id: 'untracked', label: 'Did not track' }
   }
-  const stages = stageList(card?.type)
-  const stageId = card?.stage || 'planned'
-  const idx = Math.max(0, stages.findIndex((stage) => stage.id === stageId))
-  if (stages.length && idx >= stages.length - 1) {
+  if (isCompletedCard(card)) {
     return { id: 'completed', label: 'Completed' }
   }
-  const year = weekContext?.year
-  const month = weekContext?.month
-  const week = weekContext?.week
-  if (
-    year != null
-    && month != null
-    && week != null
-    && isPastTrackerWeek(year, month, week)
-  ) {
+  const stageId = card?.stage || 'planned'
+  const due = cardDueDate(card, weekContext)
+  if (due && due < isoDate(new Date()) && !HANDOFF_STAGES.has(stageId)) {
     return { id: 'late', label: 'Late' }
   }
+  const stages = stageList(card?.type)
+  const idx = stages.findIndex((stage) => stage.id === stageId)
   if (!stageId || stageId === 'planned' || idx <= 0) {
     return { id: 'not_started', label: 'Not started' }
   }
@@ -147,6 +160,14 @@ export function hasVideoDeliverable(list) {
 
 export function hasStaticDeliverable(list) {
   return normalizeDeliverables(list).some((slot) => slot.type === 'static_post')
+}
+
+export function hasBlogDeliverable(list) {
+  return normalizeDeliverables(list).some((slot) => slot.type === 'blog')
+}
+
+export function hasPaidAdsDeliverable(list) {
+  return normalizeDeliverables(list).some((slot) => slot.type === 'paid_ads')
 }
 
 export function isBeforeTrackerStart(client, year, month, week) {
@@ -386,6 +407,15 @@ export function isoDate(value) {
   const month = String(value.getMonth() + 1).padStart(2, '0')
   const day = String(value.getDate()).padStart(2, '0')
   return `${year}-${month}-${day}`
+}
+
+export function formatDayMonth(iso) {
+  const [year, month, day] = String(iso || '').slice(0, 10).split('-').map(Number)
+  if (!year || !month || !day) return '—'
+  return new Date(year, month - 1, day).toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+  })
 }
 
 export function defaultEditHours(client, type = '') {
@@ -699,11 +729,11 @@ export function isLinkSharedStage(stageId) {
 
 export function completeStageId(type) {
   const stages = stageList(type)
-  const last = stages[stages.length - 1]?.id
-  return isLinkSharedStage(last) ? last : COMPLETE_STAGE
+  return stages[stages.length - 1]?.id || COMPLETE_STAGE
 }
 
 export function nextStage(card) {
+  if (isCompletedCard(card)) return card
   const stages = stageList(card.type)
   const idx = Math.max(0, stages.findIndex((s) => s.id === card.stage))
   if (idx >= stages.length - 1) return card
@@ -711,6 +741,7 @@ export function nextStage(card) {
 }
 
 export function nextStageId(card) {
+  if (isCompletedCard(card)) return null
   const stages = stageList(card.type)
   const idx = Math.max(0, stages.findIndex((s) => s.id === card.stage))
   if (idx >= stages.length - 1) return null
@@ -778,10 +809,18 @@ export function hasAudioOrVideo(card) {
 }
 
 export function stageReached(card, stageId) {
+  if (isLinkSharedStage(card?.stage)) return true
   const stages = stageList(card?.type).map((row) => row.id)
-  const current = Math.max(0, stages.indexOf(card?.stage || 'planned'))
+  const currentId = card?.stage || 'planned'
+  const current = stages.indexOf(currentId)
   const target = stages.indexOf(stageId)
-  return target >= 0 && current >= target
+  if (target < 0) return false
+  if (current >= 0) return current >= target
+  const full = (STAGES[card?.type] || []).map((row) => row.id)
+  const fullCurrent = full.indexOf(currentId)
+  const fullTarget = full.indexOf(stageId)
+  if (fullCurrent >= 0 && fullTarget >= 0) return fullCurrent >= fullTarget
+  return false
 }
 
 export function canMarkSharedWithDoctor(card) {
@@ -817,6 +856,7 @@ export function confirmChecklist(card) {
 export function maybeAdvanceStage(card) {
   const stages = stageList(card.type).map((s) => s.id)
   const lastId = stages[stages.length - 1]
+  if (isCompletedCard(card)) return { ...card, stage: card.stage || lastId }
   if ((card.stage || '') === lastId) return { ...card, stage: lastId }
   let idx = Math.max(0, stages.indexOf(card.stage))
   const bump = (id) => {
@@ -849,14 +889,27 @@ export function maybeAdvanceStage(card) {
     if (card.type === 'blog') bump('published')
     if (card.type === 'static_post') bump('posted')
   }
-  if (stages[idx] === lastId) idx = Math.max(0, stages.length - 2)
+  if (isLinkSharedStage(lastId) && stages[idx] === lastId) idx = Math.max(0, stages.length - 2)
   return { ...card, stage: stages[idx] }
 }
 
 export function isCompletedCard(card) {
+  const stageId = card?.stage || ''
+  if (isLinkSharedStage(stageId)) return true
   const stages = stageList(card?.type)
   if (!stages.length) return false
-  return (card?.stage || '') === stages[stages.length - 1].id
+  const last = stages[stages.length - 1]?.id
+  if (!last) return false
+  if (stageId === last) return true
+  const idx = stages.findIndex((stage) => stage.id === stageId)
+  if (idx >= 0 && idx >= stages.length - 1) return true
+  if (last === 'video_edited') {
+    const full = (STAGES[card?.type] || []).map((row) => row.id)
+    const current = full.indexOf(stageId)
+    const stop = full.indexOf(last)
+    if (stop >= 0 && current > stop) return true
+  }
+  return false
 }
 
 export function stageCheckpointDone(card, stageId) {
@@ -881,6 +934,7 @@ export function hasDelayProof(card, proofRequired = false) {
 }
 
 export function isPastTrackerWeek(year, month, week) {
+  if (Number(week) === 0) return false
   const today = todayParts()
   if (Number(year) !== today.year) return Number(year) < today.year
   if (Number(month) !== today.month) return Number(month) < today.month
@@ -906,6 +960,7 @@ export function isPastDueForDelay(dueDate) {
 }
 
 export function nextStageLabel(card) {
+  if (isCompletedCard(card)) return null
   const stages = stageList(card.type)
   const idx = Math.max(0, stages.findIndex((s) => s.id === card.stage))
   if (idx >= stages.length - 1) return null
@@ -928,6 +983,31 @@ export function weekOfDate(date) {
   if (d <= 14) return 2
   if (d <= 21) return 3
   return 4
+}
+
+export function onboardingWeekChip(client) {
+  const raw = String(client?.onboarding_date || '').slice(0, 10)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const [year, month, day] = raw.split('-').map(Number)
+    const date = new Date(year, month - 1, day)
+    if (!Number.isNaN(date.getTime())) {
+      const week = weekOfDate(date)
+      const mon = date.toLocaleDateString('en-GB', { month: 'short' })
+      return {
+        label: `W${week} ${mon}`,
+        title: `Onboarded ${formatDayMonth(raw)}`,
+      }
+    }
+  }
+  const year = Number(client?.tracker_start_year)
+  const month = Number(client?.tracker_start_month)
+  const week = Number(client?.tracker_start_week)
+  if (!year || month < 1 || month > 12 || week < 1 || week > 4) return null
+  const mon = new Date(year, month - 1, 1).toLocaleDateString('en-GB', { month: 'short' })
+  return {
+    label: `W${week} ${mon}`,
+    title: `Tracker starts ${mon} week ${week}`,
+  }
 }
 
 export function todayParts() {

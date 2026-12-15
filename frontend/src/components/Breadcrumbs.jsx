@@ -17,6 +17,7 @@ export default function Breadcrumbs({ items = [] }) {
                 {item.label}
               </Link>
             )}
+            {item.chip || null}
           </span>
         )
       })}

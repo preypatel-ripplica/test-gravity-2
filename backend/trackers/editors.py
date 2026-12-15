@@ -168,12 +168,16 @@ def working_dates(
 
 
 def default_editor_id(project: dict | None, *, late: bool) -> str:
+    """Editor stored on the client. Empty when the client has no default.
+
+    ``late`` is unused. Late work used to fall back to the late editor, which
+    put that editor on clients who had never selected them.
+    """
+    del late
     stored = str((project or {}).get("video_editor_id") or "").strip()
     if editor_by_id(stored):
         return stored
-    if late:
-        return late_editor_id()
-    return editor_list()[0]["id"]
+    return editor_value_from_sections((project or {}).get("profile_sections") or [])
 
 
 def editor_value_from_sections(sections) -> str:
