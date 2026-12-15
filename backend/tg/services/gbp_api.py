@@ -356,8 +356,26 @@ def delete_media(creds, media_name: str) -> dict:
     return _request(creds, "DELETE", f"{GMB_V4}/{media_name}")
 
 
-def upload_location_media(creds, account_id: str, location_id: str, data: bytes, content_type: str, category: str) -> dict:
+def upload_location_media(
+    creds,
+    account_id: str,
+    location_id: str,
+    data: bytes,
+    content_type: str,
+    category: str,
+    source_url: str | None = None,
+) -> dict:
+    """Create a location photo. Prefer a public URL; Google's bytes upload is unreliable."""
     parent = f"accounts/{account_id}/locations/{location_id}"
+    media_format = "VIDEO" if (content_type or "").startswith("video/") else "PHOTO"
+    body = {
+        "mediaFormat": media_format,
+        "locationAssociation": {"category": category or "ADDITIONAL"},
+    }
+    if source_url:
+        body["sourceUrl"] = source_url
+        return _request(creds, "POST", f"{GMB_V4}/{parent}/media", json=body)
+
     started = _request(creds, "POST", f"{GMB_V4}/{parent}/media:startUpload")
     resource_name = started.get("resourceName")
     if not resource_name:
@@ -366,21 +384,12 @@ def upload_location_media(creds, account_id: str, location_id: str, data: bytes,
         creds,
         "POST",
         f"https://mybusiness.googleapis.com/upload/v1/media/{resource_name}",
-        params={"upload_type": "media"},
+        params={"uploadType": "media", "upload_type": "media"},
         content=data,
         headers={"Content-Type": content_type or "application/octet-stream"},
     )
-    media_format = "VIDEO" if (content_type or "").startswith("video/") else "PHOTO"
-    return _request(
-        creds,
-        "POST",
-        f"{GMB_V4}/{parent}/media",
-        json={
-            "mediaFormat": media_format,
-            "locationAssociation": {"category": category or "ADDITIONAL"},
-            "dataRef": {"resourceName": resource_name},
-        },
-    )
+    body["dataRef"] = {"resourceName": resource_name}
+    return _request(creds, "POST", f"{GMB_V4}/{parent}/media", json=body)
 
 
 def _parse_day(value: str) -> date:

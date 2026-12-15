@@ -16,6 +16,7 @@ from backend.tg.services.gbp_api import (
     percent_change,
     search_categories,
     totals_between,
+    upload_location_media,
 )
 from backend.tg.services.gbp_optimize import (
     build_audit,
@@ -797,3 +798,93 @@ def test_all_locations_metric_rollup():
         ]
     )
     assert merged["totals"]["CALL_CLICKS"] == 6
+
+
+def test_location_media_prefers_public_source_url(monkeypatch):
+    calls = []
+
+    def fake_request(creds, method, url, **kwargs):
+        calls.append({"method": method, "url": url, "json": kwargs.get("json")})
+        return {"name": "accounts/9/locations/loc-1/media/m1"}
+
+    monkeypatch.setattr("backend.tg.services.gbp_api._request", fake_request)
+    item = upload_location_media(
+        object(),
+        "9",
+        "loc-1",
+        b"not-used",
+        "image/jpeg",
+        "INTERIOR",
+        source_url="https://storage.googleapis.com/bucket/gbp/c1/media/a.jpg",
+    )
+    assert item["name"].endswith("/media/m1")
+    assert len(calls) == 1
+    assert calls[0]["json"]["sourceUrl"].endswith("/a.jpg")
+    assert calls[0]["json"]["locationAssociation"]["category"] == "INTERIOR"
+    assert "dataRef" not in calls[0]["json"]
+    assert "startUpload" not in calls[0]["url"]
+
+
+def test_media_upload_route_sends_gcs_url(monkeypatch):
+    captured = {}
+    monkeypatch.setattr("backend.tg.routes.gbp.fetch_client_doc", lambda client_id, username=None: {"id": client_id})
+    monkeypatch.setattr(
+        "backend.tg.routes.gbp._location_or_400",
+        lambda client_id, location_id: {"account_id": "9", "location_id": location_id},
+    )
+    monkeypatch.setattr("backend.tg.routes.gbp._creds", lambda client_id: object())
+    monkeypatch.setattr(
+        "backend.tg.routes.gbp.upload_bytes",
+        lambda folder, filename, data, content_type="image/jpeg": f"https://storage.googleapis.com/bucket/{folder}/{filename}",
+    )
+
+    def fake_upload(creds, account_id, location_id, data, content_type, category, source_url=None):
+        captured.update(
+            {
+                "category": category,
+                "source_url": source_url,
+                "bytes": len(data),
+            }
+        )
+        return {"name": "accounts/9/locations/loc-1/media/m1", "locationAssociation": {"category": category}}
+
+    monkeypatch.setattr("backend.tg.routes.gbp.upload_location_media", fake_upload)
+    response = _client().post(
+        "/gbp.media.upload",
+        data={"client_id": "c1", "location_id": "loc-1", "category": "INTERIOR"},
+        files={"file": ("waiting-room.jpg", b"jpeg-bytes-here", "image/jpeg")},
+    )
+    assert response.status_code == 200, response.text
+    assert captured["category"] == "INTERIOR"
+    assert captured["bytes"] == 15
+    assert captured["source_url"].startswith("https://storage.googleapis.com/bucket/gbp/c1/media/")
+    assert captured["source_url"].endswith(".jpg")
+
+
+def test_media_upload_shows_gcs_and_google_errors(monkeypatch):
+    monkeypatch.setattr("backend.tg.routes.gbp.fetch_client_doc", lambda client_id, username=None: {"id": client_id})
+    monkeypatch.setattr(
+        "backend.tg.routes.gbp._location_or_400",
+        lambda client_id, location_id: {"account_id": "9", "location_id": location_id},
+    )
+    monkeypatch.setattr("backend.tg.routes.gbp._creds", lambda client_id: object())
+
+    def fail_gcs(*args, **kwargs):
+        raise RuntimeError("GCS_BUCKET_NAME is not set in config.")
+
+    monkeypatch.setattr("backend.tg.routes.gbp.upload_bytes", fail_gcs)
+
+    def fail_google(*args, **kwargs):
+        raise GbpApiError(400, "Fetching image failed.")
+
+    monkeypatch.setattr("backend.tg.routes.gbp.upload_location_media", fail_google)
+    response = _client().post(
+        "/gbp.media.upload",
+        data={"client_id": "c1", "location_id": "loc-1", "category": "INTERIOR"},
+        files={"file": ("waiting-room.jpg", b"jpeg-bytes-here", "image/jpeg")},
+    )
+    assert response.status_code == 400, response.text
+    detail = response.json()["detail"]
+    assert "Fetching image failed" in detail
+    assert "GCS_BUCKET_NAME" in detail
+    assert "fallback" in detail.lower()

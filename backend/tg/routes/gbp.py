@@ -5,6 +5,7 @@ from __future__ import annotations
 import traceback
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
@@ -553,17 +554,46 @@ async def gbp_media_upload(
     chosen = (category or "ADDITIONAL").upper()
     if chosen not in allowed:
         raise HTTPException(status_code=400, detail="Unknown media category.")
+    content_type = file.content_type or "image/jpeg"
+    suffix = Path(file.filename or "photo.jpg").suffix.lower()
+    if suffix not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".webm"}:
+        suffix = ".mp4" if content_type.startswith("video/") else ".jpg"
+    public_url = None
+    gcs_error = ""
+    try:
+        public_url = upload_bytes(
+            f"gbp/{client_id}/media",
+            f"{uuid.uuid4().hex}{suffix}",
+            data,
+            content_type,
+        )
+    except Exception as exc:  # noqa: BLE001
+        gcs_error = str(exc).strip() or type(exc).__name__
+        print(f"[gbp] media gcs upload failed, will try Google bytes: {gcs_error}", flush=True)
     try:
         item = upload_location_media(
             _creds(client_id),
             row["account_id"],
             row["location_id"],
             data,
-            file.content_type or "image/jpeg",
+            content_type,
             chosen,
+            source_url=public_url,
         )
     except GbpApiError as exc:
-        raise _google(exc) from exc
+        google_msg = (exc.message or "").strip() or "Google could not save this photo."
+        detail = google_msg
+        if gcs_error:
+            detail = (
+                f"{google_msg} Storage upload also failed ({gcs_error}), "
+                "so the fallback Google bytes upload was used."
+            )
+        raise HTTPException(status_code=_google(exc).status_code, detail=detail) from exc
+    except Exception as exc:  # noqa: BLE001
+        detail = str(exc).strip() or "The photo could not be uploaded."
+        if gcs_error:
+            detail = f"{detail} Storage upload also failed ({gcs_error})."
+        raise HTTPException(status_code=502, detail=detail) from exc
     return {"media": item}
 
 
