@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status, Body
+from fastapi.responses import JSONResponse
 from fastapi.security import OAuth2PasswordRequestForm
 
 from backend.tg.auth import get_password_hash, verify_password
@@ -32,6 +33,11 @@ from backend.tg.plug.database import (
 )
 from backend.tg.plug import openai as plug_openai
 from backend.tg.plug import schemas
+from backend.bot.website_leads import (
+    WebsiteLeadIn,
+    create_website_lead,
+    require_workify_bearer,
+)
 from backend.tg.plug.instagram_analytics import (
     MAX_ANALYTICS_DAYS,
     clamp_analytics_window,
@@ -487,6 +493,23 @@ def todos_delete(
     if not delete_todo(current["username"], body.id):
         raise HTTPException(status_code=404, detail="Todo not found")
     return {"todos": list_todos(current["username"])}
+
+
+@router.post("/website.lead.create")
+def website_lead_create(
+    body: WebsiteLeadIn,
+    _: None = Depends(require_workify_bearer),
+):
+    """Workify posts a paid website customer here. The lead is stored and the
+    WhatsApp template is sent in this request. The bot continues when they reply."""
+    result = create_website_lead(body)
+    if not result["template_sent"]:
+        code = 502
+    elif result["already_exists"]:
+        code = 200
+    else:
+        code = 201
+    return JSONResponse(status_code=code, content=result)
 
 
 @router.post("/todos.reorder")

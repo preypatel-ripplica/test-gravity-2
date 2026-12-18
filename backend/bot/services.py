@@ -3532,6 +3532,11 @@ def start_new_run(
         started_at=now_utc(),
     )
 
+    # A website purchase is stored before this reply. Put that contact on the
+    # run so the published flow can use @contact.name and @website.*.
+    from backend.bot.website_leads import attach_website_lead
+    attach_website_lead(run)
+
     save_workflow_run(run)
 
     conversation = get_conversation_for_contact(
