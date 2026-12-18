@@ -57,6 +57,7 @@ notes_collection = db["notes"]
 calls_collection = db["calls"]
 call_reviews_collection = db["call_reviews"]
 call_transcripts_collection = db["call_transcripts"]
+website_leads_collection = db["website_leads"]
 
 
 def bot_mongo_configured() -> bool:
@@ -197,3 +198,6 @@ def init_db():
     conversations_collection.create_index(
         [("client_id", 1), ("awaiting_template_reply", 1), ("last_message_at", -1)]
     )
+
+    website_leads_collection.create_index("id", unique=True)
+    website_leads_collection.create_index("whatsapp_phone", unique=True)
