@@ -3623,6 +3623,23 @@ def process_incoming_message(
             "reason": "Client is inactive.",
         }
 
+    # A website purchase texts this number first. Their reply stays in the
+    # brief: read the website or Google name, confirm the facts, then files.
+    try:
+        from backend.bot.website_brief import handle_website_brief_message
+        brief = handle_website_brief_message(
+            account, from_phone, text, message_type, contact_name, incoming_metadata,
+        )
+    except Exception as error:
+        print(f"WEBSITE BRIEF INBOUND ERROR: {type(error).__name__}: {error}", flush=True)
+        brief = None
+    if brief:
+        return {
+            "source": source,
+            "phone_number_id": phone_number_id,
+            **brief,
+        }
+
     # If the 24h window had lapsed (from the PRE-message state), this inbound
     # starts a new session: end any stale agent handoff + workflow run so the
     # BOT handles it, not the (now-ended) agent. This is the cron-free path -

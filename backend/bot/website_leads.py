@@ -224,49 +224,15 @@ def send_opening_template(doc: dict) -> tuple[bool, str]:
 
 
 def create_website_lead(body: WebsiteLeadIn) -> dict:
-    phone = whatsapp_digits(body.country_code, body.phone)
-    existing = _load(phone)
-    created = existing is None
-    if existing and existing.get("template_status") == "sent":
-        changed = (
-            existing.get("name") != body.name
-            or existing.get("email") != body.email
-            or existing.get("current_website") != body.current_website
-            or existing.get("country_code") != re.sub(r"\D", "", body.country_code)
-        )
-        if changed:
-            existing["name"] = body.name
-            existing["email"] = body.email
-            existing["phone"] = re.sub(r"\D", "", body.phone).lstrip("0")
-            existing["country_code"] = re.sub(r"\D", "", body.country_code)
-            existing["current_website"] = body.current_website
-            existing["updated_at"] = now_utc()
-            _save(existing)
-        return _public(existing, created=False)
+    from backend.bot.website_brief import accept_workify_lead
 
-    now = now_utc()
-    doc = existing or {
-        "id": f"wlead:{short_id()}",
-        "created_at": now,
-        "template_status": "pending",
-        "template_error": "",
-    }
-    doc.update({
-        "name": body.name,
-        "email": body.email,
-        "phone": re.sub(r"\D", "", body.phone).lstrip("0"),
-        "country_code": re.sub(r"\D", "", body.country_code),
-        "whatsapp_phone": phone,
-        "current_website": body.current_website,
-        "updated_at": now,
-    })
-    sent, error = send_opening_template(doc)
-    doc["template_status"] = "sent" if sent else "failed"
-    doc["template_error"] = "" if sent else error
-    if sent:
-        doc["template_sent_at"] = now
-    _save(doc)
-    return _public(doc, created=created)
+    return accept_workify_lead(
+        name=body.name,
+        email=body.email,
+        phone=body.phone,
+        country_code=body.country_code,
+        current_website=body.current_website,
+    )
 
 
 def attach_website_lead(run) -> None:

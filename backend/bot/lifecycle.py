@@ -64,6 +64,17 @@ async def _sales_call_delivery_loop():
         await asyncio.sleep(5)
 
 
+async def _website_brief_loop():
+    while True:
+        try:
+            from backend.bot.website_brief import drain_website_briefs
+
+            await asyncio.to_thread(drain_website_briefs)
+        except Exception as error:
+            print(f"WEBSITE BRIEF LOOP ERROR: {type(error).__name__}", flush=True)
+        await asyncio.sleep(3)
+
+
 async def _call_review_loop():
     while True:
         await asyncio.sleep(CALL_REVIEW_TICK_SECONDS)
@@ -90,6 +101,7 @@ async def _bot_supervisor() -> None:
         asyncio.create_task(_broadcast_worker_loop(), name="bot-broadcast"),
         asyncio.create_task(_call_review_loop(), name="bot-call-review"),
         asyncio.create_task(_sales_call_delivery_loop(), name="bot-sales-call-delivery"),
+        asyncio.create_task(_website_brief_loop(), name="bot-website-brief"),
     ]
     try:
         await asyncio.gather(*workers)
