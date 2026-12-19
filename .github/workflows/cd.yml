@@ -72,7 +72,7 @@ jobs:
             --min-instances=1 \
             --max-instances=10 \
             --cpu=1 \
-            --memory=1Gi \
+            --memory=4Gi \
             --timeout=3600 \
             --execution-environment=gen2 \
             --port=8080
