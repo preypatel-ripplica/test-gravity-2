@@ -3,12 +3,20 @@
 from types import SimpleNamespace
 
 from backend.bot.website_brief import (
+    HANDOFF_FOLLOWUP_TEXT,
+    HANDOFF_FOLLOWUPS,
     HISTORY_TURNS,
     SOURCE_BUTTONS,
     SOURCE_TEXT,
     _agent_turn,
+    _find_website,
+    _apply_stuck_handoff,
+    _handoff_followup,
+    _page_signals,
     _run_tool,
+    _stuck_handoff_text,
     _website_attempt,
+    _whatsapp_text,
     classify_case,
     customer_phone,
     next_need,
@@ -92,6 +100,8 @@ def test_a_bare_name_is_tried_as_that_website(monkeypatch):
     assert _website_attempt("missingshop")["loaded"] is False
     assert _website_attempt("mayoclinic")["url"] == "https://mayoclinic.com"
     assert _website_attempt("for content can you take mayoclinic") == {}
+    monkeypatch.setattr("backend.bot.website_facts._public_host", lambda host: host == "dranilraheja.com")
+    assert _website_attempt("dr anilraheja")["url"] == "https://dranilraheja.com"
 
 
 def test_a_missing_website_returns_the_address_that_was_tried(monkeypatch):
@@ -103,6 +113,31 @@ def test_a_missing_website_returns_the_address_that_was_tried(monkeypatch):
     assert "https://missingshop.com" in result
     assert '"loaded": false' in result
     assert store.doc.get("extracted") == []
+
+
+def test_a_misspelled_website_name_can_still_find_the_close_site(monkeypatch):
+    monkeypatch.setattr(
+        "backend.bot.website_brief._search_urls",
+        lambda query: ["https://www.drvikrambaruakaushik.com/", "https://shalbyinternational.com/doctors/dr-vikram-kaushik"],
+    )
+    monkeypatch.setattr("backend.bot.website_facts._public_host", lambda host: host == "drvikrambaruakaushik.com")
+    assert _find_website("drvikarmbaruakaushik") == "https://drvikrambaruakaushik.com"
+    assert _find_website("drvikrambarua") == "https://drvikrambaruakaushik.com"
+
+
+def test_whatsapp_bold_uses_one_asterisk():
+    assert _whatsapp_text("I found **https://drvikrambaruakaushik.com**.") == "I found *https://drvikrambaruakaushik.com*."
+
+
+def test_handoff_followups_stop_after_three_replies(monkeypatch):
+    lead = _lead()
+    lead["whatsapp"]["wants_human"] = True
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    replies = [_handoff_followup(store.doc) for _ in range(HANDOFF_FOLLOWUPS + 1)]
+    assert replies[:HANDOFF_FOLLOWUPS] == [HANDOFF_FOLLOWUP_TEXT] * HANDOFF_FOLLOWUPS
+    assert replies[-1] == ""
+    assert store.doc["whatsapp"]["handoff_followups"] == HANDOFF_FOLLOWUPS
 
 
 def test_an_incomplete_website_name_asks_from_the_found_address(monkeypatch):
@@ -254,6 +289,12 @@ def test_confirm_waits_until_the_customer_says_yes(monkeypatch):
     assert store.doc["confirmed"][0]["value"] == "Northwind"
 
 
+def test_insurance_payment_wording_is_not_a_checkout_site():
+    signals = _page_signals("Which insurance / payment options are accepted? Book an appointment.")
+    assert signals["cart_checkout_or_payment"] is False
+    assert _page_signals("Add to cart and checkout")["cart_checkout_or_payment"] is True
+
+
 def test_a_design_link_is_not_saved_as_the_current_website(monkeypatch):
     lead = _lead(
         about={"source": "website", "website_url": "https://northwind.com"},
@@ -268,14 +309,61 @@ def test_a_design_link_is_not_saved_as_the_current_website(monkeypatch):
         "backend.bot.website_brief._extract_facts",
         lambda source, **payload: ([{"label": "Name", "value": "Example"}], "Example clinic website"),
     )
+    monkeypatch.setattr("backend.bot.website_facts._public_host", lambda host: host in {"example.com", "northwind.com", "dranilraheja.com"})
     result = _run_tool(store.doc, "lookup_business", {"query": "https://example.com", "source": "website"}, "https://example.com")
     assert "not saved as their current website" in result
     assert store.doc["about"]["website_url"] == "https://northwind.com"
 
+    store.doc["whatsapp"]["resources_done"] = True
+    store.doc["confirmed"] = []
+    opened = []
+
+    def fake_design(lead, url):
+        opened.append(url)
+        return {"source": "design", "tried": url, "loaded": True, "note": "This link was not saved as their current website."}
+
+    monkeypatch.setattr("backend.bot.website_brief._read_design_reference", fake_design)
+    result = _run_tool(store.doc, "lookup_business", {"query": "dr anilraheja", "source": "website"}, "dranilraheja")
+    assert opened == ["https://dranilraheja.com"]
+    assert store.doc["about"]["website_url"] == "https://northwind.com"
+    assert "current website" not in result or "not saved as their current website" in result
+
+    monkeypatch.setattr(
+        "backend.bot.website_brief._extract_facts",
+        lambda source, **payload: ([{"label": "Name", "value": "Example"}], "Example clinic website"),
+    )
     result = _run_tool(store.doc, "save_design", {"url": "https://example.com"}, "https://example.com")
     assert '"saved": true' in result
     assert store.doc["design"]["reference_url"] == "https://example.com"
     assert store.doc["about"]["website_url"] == "https://northwind.com"
+
+
+def test_stuck_conversation_hands_off_on_the_third_try(monkeypatch):
+    lead = _lead()
+    lead["whatsapp"]["source_choice"] = "website"
+    lead["whatsapp"]["last_lookup"] = {"loaded": False, "found": "", "tried": "https://missingshop.com"}
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    first = {
+        "id": lead["id"],
+        "about": {},
+        "extracted": [],
+        "confirmed": [],
+        "resources": [],
+        "design": {},
+        "whatsapp": {
+            "source_choice": "website",
+            "last_lookup": {"loaded": False, "found": "", "tried": "https://missingshop.com"},
+        },
+    }
+    reply1 = _apply_stuck_handoff(first, store.doc, "Please send your website name again.")
+    reply2 = _apply_stuck_handoff(first, store.doc, "Please send your website name again.")
+    reply3 = _apply_stuck_handoff(first, store.doc, "Please send your website name again.")
+    assert reply1 == "Please send your website name again."
+    assert reply2 == "Please send your website name again."
+    assert reply3 == _stuck_handoff_text(store.doc)
+    assert "Plug agent" in reply3
+    assert store.doc["whatsapp"]["wants_human"] is True
 
 
 def test_handoff_marks_the_lead_for_a_person(monkeypatch):

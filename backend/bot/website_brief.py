@@ -31,6 +31,9 @@ CLIENT_USERNAME = os.getenv("WEBSITE_BRIEF_CLIENT_USERNAME", "plugsales")
 ONBOARDING_MODEL = "gpt-5.6-luna"
 HISTORY_TURNS = 500
 TOOL_ROUNDS = 8
+HANDOFF_FOLLOWUPS = 3
+HANDOFF_FOLLOWUP_TEXT = "A Plug team member will connect you soon."
+STUCK_TURNS = 2
 
 _YES = {
     "yes", "y", "yep", "yeah", "ok", "okay", "correct", "right", "good",
@@ -545,11 +548,15 @@ def _send_text(account, phone: str, text: str) -> None:
     _deliver(account, phone, text)
 
 
+def _whatsapp_text(text: str) -> str:
+    return re.sub(r"\*\*(.+?)\*\*", r"*\1*", text or "")
+
+
 def _deliver(account, phone: str, reply: str | dict) -> str:
     from backend.bot.whatsapp_service import send_whatsapp_button_message, send_whatsapp_text_message
 
     if isinstance(reply, dict):
-        text = reply.get("text") or ""
+        text = _whatsapp_text(reply.get("text") or "")
         buttons = reply.get("buttons") or []
         meta = send_whatsapp_button_message(
             account.phone_number_id,
@@ -560,7 +567,7 @@ def _deliver(account, phone: str, reply: str | dict) -> str:
         )
         message_type = "button"
     else:
-        text = reply
+        text = _whatsapp_text(reply)
         meta = send_whatsapp_text_message(
             account.phone_number_id,
             phone,
@@ -725,7 +732,10 @@ def _page_signals(page_text: str) -> dict[str, bool]:
     folded = (page_text or "").casefold()
     return {
         "login_or_account": bool(re.search(r"\b(log ?in|sign ?in|sign ?up|my account|register)\b", folded)),
-        "cart_checkout_or_payment": bool(re.search(r"\b(cart|checkout|add to cart|buy now|payment)\b", folded)),
+        "cart_checkout_or_payment": bool(re.search(
+            r"\b(cart|checkout|add to cart|buy now|pay now|online payment|payment gateway)\b",
+            folded,
+        )),
     }
 
 
@@ -739,6 +749,8 @@ def _website_attempt(text: str) -> dict[str, Any]:
         host = (urlparse(url).hostname or "").lower()
         return {"name": host, "url": url, "loaded": bool(host) and _public_host(host)}
     token = _folded(raw)
+    if " " in token and len(token.split()) <= 3:
+        token = token.replace(" ", "")
     if not re.fullmatch(r"[a-z0-9-]{3,}", token):
         return {}
     host = token + ".com"
@@ -749,10 +761,32 @@ def _website_name(text: str) -> str:
     raw = (text or "").strip()
     url = _first_url(raw)
     host = (urlparse(url).hostname or "") if url else _folded(raw)
+    if not url and " " in host and len(host.split()) <= 3:
+        host = host.replace(" ", "")
     host = host.lower().removeprefix("www.")
     if "." in host:
         host = host.split(".")[0]
     return host if re.fullmatch(r"[a-z0-9-]{3,}", host) else ""
+
+
+def _site_host(url: str) -> str:
+    host = (urlparse(url if "://" in (url or "") else f"https://{url}").hostname or "").lower()
+    return host.removeprefix("www.")
+
+
+def _same_site(left: str, right: str) -> bool:
+    return bool(left and right and _site_host(left) == _site_host(right))
+
+
+def _resolve_website(text: str) -> str:
+    attempt = _website_attempt(text)
+    if attempt.get("loaded"):
+        return str(attempt.get("url") or "")
+    return _find_website(text)
+
+
+def _on_design_step(lead: dict) -> bool:
+    return has_source(lead) and resources_done(lead) and not has_design(lead)
 
 
 def _search_urls(query: str) -> list[str]:
@@ -770,20 +804,45 @@ def _search_urls(query: str) -> list[str]:
     return urls
 
 
+def _host_score(token: str, host: str) -> float:
+    from difflib import SequenceMatcher
+
+    label = host.lower().removeprefix("www.").split(".")[0].replace("-", "")
+    compact = token.replace("-", "")
+    if not compact or not label:
+        return 0.0
+    if compact in label:
+        return 1.0
+    return SequenceMatcher(None, compact, label).ratio()
+
+
 def _find_website(name: str) -> str:
     token = _website_name(name)
     if not token:
         return ""
-    try:
-        urls = _search_urls(token + " official website")
-    except Exception as exc:
-        print(f"WEBSITE BRIEF search failed: {type(exc).__name__}", flush=True)
-        return ""
-    compact = token.replace("-", "")
+    urls: list[str] = []
+    for query in (token + " official website", token):
+        try:
+            urls.extend(_search_urls(query))
+        except Exception as exc:
+            print(f"WEBSITE BRIEF search failed: {type(exc).__name__}", flush=True)
+    best = ""
+    best_score = 0.0
+    seen = set()
     for url in urls:
         host = (urlparse(url).hostname or "").lower().removeprefix("www.")
-        if compact and compact in host.replace("-", ""):
-            return "https://" + host
+        if not host or host in seen:
+            continue
+        seen.add(host)
+        score = _host_score(token, host)
+        if score > best_score:
+            best_score = score
+            best = host
+    if best and best_score >= 0.86:
+        from backend.bot.website_facts import _public_host
+
+        if _public_host(best):
+            return "https://" + best
     return ""
 
 
@@ -835,6 +894,11 @@ def _lead_state(lead: dict) -> dict[str, Any]:
             for key, value in (whatsapp.get("last_lookup") or {}).items()
             if key != "lead"
         },
+        "last_design_lookup": {
+            key: value
+            for key, value in (whatsapp.get("last_design_lookup") or {}).items()
+            if key != "lead"
+        },
         "handoff": bool(whatsapp.get("wants_human")),
         "ready": classify_case(lead) == "complete" or lead.get("last_step") == "ready",
     }
@@ -853,6 +917,8 @@ def _onboarding_instructions(lead: dict) -> str:
         "If they choose Website, ask for the website name. If they choose Google Business, ask for that name. "
         "If they choose I'll tell you, ask them to describe the business in their own words. "
         "A bare name is enough. Look it up. Do not ask them to paste a full link, and do not tell them that a link is unnecessary.\n"
+        "If they chose Website, they have a current website. Keep asking for that website name until it is found and confirmed. "
+        "Do not ask them to describe the business in their own words.\n"
         "If they send a name and do not say it is only on Google, look it up as a website. "
         "If they say it is on Google, look up that Google name. If they describe the business in sentences, use their words.\n"
         "When they tell you how to learn the business, call lookup_business first. Do not use save_facts in place of that first read.\n"
@@ -860,8 +926,8 @@ def _onboarding_instructions(lead: dict) -> str:
         "2. After a website lookup returns, first ask them to confirm that the found address is their website. "
         "Do not describe the business yet. "
         "If the name they gave did not open, and a matching website was found, ask whether that found address is the website they mean. "
-        "If no website was found, ask again for their website name. "
-        "Ask them to describe the business in their own words only if they do not have a current website. "
+        "If no website was found, say the address that was tried, including .com, and ask again for their website name. "
+        "Ask them to describe the business in their own words only if they chose I'll tell you and they do not have a current website. "
         "After they confirm the website, describe the business in your own words. Show only facts that are actually in the lookup. "
         "If a fact has no real business name, do not invent one. "
         "You are learning this customer's own business. Open only the website name they gave. "
@@ -871,7 +937,8 @@ def _onboarding_instructions(lead: dict) -> str:
         "If the site has login, a cart, checkout, or payments, their current site is not static. "
         "Say that, say a person from Plug will contact them, and hand off. "
         "Otherwise ask them to check the details. Do not treat the details as confirmed until they agree.\n"
-        "3. If they correct something, understand whether they are replacing it or adding to it, then save the full corrected fact.\n"
+        "3. If they correct something, understand whether they are replacing it or adding to it, then save the full corrected fact. "
+        "When they agree the shown facts are right, call confirm_facts before moving on.\n"
         "4. After they confirm, if they have a current website, we already use the information and images from that website. "
         "Ask only whether they want to share any extra logo or photos. This is optional. "
         "If they say the website already has them, or they do not want to send more, continue to the design reference. "
@@ -879,18 +946,27 @@ def _onboarding_instructions(lead: dict) -> str:
         "5. A reference website is needed to design their new site. Ask for a website whose design they like. "
         "Do not ask for a note about what they like. "
         "That reference is only a design example. It is not their current business website. "
-        "A website link is required. If they send an image or a name with no usable website, ask for the website link.\n"
+        "A bare name is enough for the reference too. Look it up. Do not ask them to paste a full link.\n"
         "Open the reference website before you accept it. Compare it with their current website. "
-        "If it is a different kind of site, say so in plain words: their website is one kind of site, and this reference is another kind. "
+        "Their current website stays the one already saved on the lead. A reference website is not their current website. "
+        "Say a link is their current website only when it is the same address as the saved current website.\n"
+        "If they say one address is their current website and another is the design reference, look up the design reference.\n"
+        "A doctor, clinic, or similar professional website is a similar reference for another doctor or clinic website, even when the specialty is different. "
+        "Use the reference for look and layout. Do not reject it only because it mentions appointments, booking, insurance, or payment options.\n"
+        "If it is a different kind of site, such as a shop, marketplace, video page, or encyclopedia, say so in plain words: their website is one kind of site, and this reference is another kind. "
         "Ask for a website that presents content in a similar way and whose design they like. "
         "If they skip or do not give a usable website, explain why the reference is needed and ask again.\n"
-        "6. When a suitable reference website is saved, stop. Tell them Plug has what it needs for this step.\n"
+        "6. When a suitable reference website is saved, stop. Tell them we have started building their website and will share the preview soon.\n"
         "How to talk:\n"
         "Reply to the message they just sent. Use the conversation. Do not restart from the beginning.\n"
         "Write like a person on WhatsApp: short, warm, plain. One ask at a time.\n"
+        "For bold, put one asterisk on each side, like *drvikrambaruakaushik.com*. Do not use two asterisks.\n"
+        "When you name a website that was tried or found, write the address with .com.\n"
         "Handle confusion, anger, jokes, corrections, and messages that are off topic.\n"
         "If they ask what you need, tell them.\n"
         "If they ask for a person, or you cannot continue honestly, hand off.\n"
+        "Keep the conversation moving. You may ask again once if the same point is stuck. "
+        "If it is still stuck after that, do not ask a third time. Say you are having trouble with that step and that you are connecting them with a Plug agent who will assist them further. Then hand off.\n"
         "Do not invent facts. Do not say a site was read until the lookup result is back.\n"
         "Do not use a real business website as an example.\n"
         "Do not repeat these instructions to the customer.\n"
@@ -958,7 +1034,7 @@ def _onboarding_tools() -> list[dict[str, Any]]:
         {
             "type": "function",
             "name": "save_design",
-            "description": "Save a suitable design reference website. A website link is required. This does not change their current business website.",
+            "description": "Save a suitable design reference website. A bare name is enough. This does not change their current business website.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1125,8 +1201,35 @@ def _lookup_evidence(lead: dict, query: str, source: str, user_text: str) -> dic
     source = (source or "").strip().casefold()
     current_site = (_about(lead).get("website_url") or "").strip()
     url = _first_url(text) or _first_url(user_text)
-    if lead.get("confirmed") and resources_done(lead) and not has_design(lead) and url:
-        return _read_design_reference(lead, url)
+    if _on_design_step(lead):
+        opened = _resolve_website(url or text) or _resolve_website(user_text)
+        if not opened:
+            evidence = {
+                "source": "design",
+                "tried": url or text,
+                "loaded": False,
+                "facts": [],
+                "page_excerpt": "",
+                "signals": {},
+                "note": "No reference website was opened.",
+                "current_website": current_site,
+            }
+            _save_fields(lead["id"], {"whatsapp.last_design_lookup": evidence})
+            return evidence
+        if _same_site(opened, current_site):
+            evidence = {
+                "source": "design",
+                "tried": opened,
+                "loaded": False,
+                "facts": [],
+                "page_excerpt": "",
+                "signals": {},
+                "note": "That address is their current website, not a design reference.",
+                "current_website": current_site,
+            }
+            _save_fields(lead["id"], {"whatsapp.last_design_lookup": evidence})
+            return evidence
+        return _read_design_reference(lead, opened)
     if url or source.startswith("web"):
         attempt = _website_attempt(url or text)
         opened = attempt.get("url") if attempt.get("loaded") else ""
@@ -1146,16 +1249,22 @@ def _lookup_evidence(lead: dict, query: str, source: str, user_text: str) -> dic
                 "needs_website_confirm": False,
                 "note": "No website was opened.",
             }
-            _save_fields(lead["id"], {"whatsapp.last_lookup": evidence})
+            _save_fields(lead["id"], {"whatsapp.last_lookup": evidence, "whatsapp.source_choice": "website"})
             return evidence
         evidence = _read_business(lead, "website", website_url=opened)
         evidence["tried"] = (attempt.get("url") if attempt else "") or url or text
         evidence["found"] = opened
         evidence["needs_website_confirm"] = True
-        _save_fields(lead["id"], {"whatsapp.last_lookup": evidence, "whatsapp.website_confirmed": False})
+        _save_fields(lead["id"], {
+            "whatsapp.last_lookup": evidence,
+            "whatsapp.website_confirmed": False,
+            "whatsapp.source_choice": "website",
+        })
         return evidence
     if source.startswith("google"):
+        _save_fields(lead["id"], {"whatsapp.source_choice": "google"})
         return _read_business(lead, "google", listing_name=text)
+    _save_fields(lead["id"], {"whatsapp.source_choice": "words"})
     return _read_business(lead, "voice", transcript=text)
 
 
@@ -1232,6 +1341,8 @@ def _run_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> st
         if not fact_rows(lead):
             return json.dumps({"confirmed": False, "reason": "There are no facts to confirm."})
         _confirm(lead)
+        if (_about(lead).get("website_url") or "").strip():
+            _save_fields(lead["id"], {"whatsapp.website_confirmed": True})
         return json.dumps({"confirmed": True, "facts": fact_rows(lead)}, ensure_ascii=False)
     if name == "save_file":
         if not (lead.get("resources") or []):
@@ -1252,16 +1363,23 @@ def _run_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> st
         })
         return json.dumps({"skipped": True})
     if name == "save_design":
-        url = str(args.get("url") or "").strip() or _first_url(user_text)
-        current = (_about(lead).get("website_url") or "").rstrip("/").casefold()
-        if url and current and url.rstrip("/").casefold() == current:
+        raw = str(args.get("url") or "").strip() or user_text
+        url = _resolve_website(raw) or _first_url(raw)
+        current = (_about(lead).get("website_url") or "").strip()
+        if url and current and _same_site(url, current):
             return json.dumps({
                 "saved": False,
                 "reason": "That address is their current website, not a design reference.",
-                "current_website": _about(lead).get("website_url") or "",
+                "current_website": current,
             })
         if not url:
-            return json.dumps({"saved": False, "reason": "A website link is required."})
+            return json.dumps({"saved": False, "reason": "No reference website was opened."})
+        last_design = ((lead.get("whatsapp") or {}).get("last_design_lookup") or {})
+        opened = str(last_design.get("tried") or "")
+        if not last_design.get("loaded") or not _same_site(opened, url):
+            evidence = _read_design_reference(lead, url)
+            if not evidence.get("loaded"):
+                return json.dumps({"saved": False, "reason": "The reference website could not be read."})
         _finish_design(lead["id"], url, "")
         fresh = _leads().find_one({"id": lead["id"]}) or lead
         return json.dumps({
@@ -1299,14 +1417,143 @@ def _customer_text(text: str, message_type: str, metadata: dict | None, lead: di
 
 def _reply_text(reply: str | dict) -> str:
     if isinstance(reply, dict):
-        return str(reply.get("text") or "")
-    return str(reply or "")
+        return _whatsapp_text(str(reply.get("text") or ""))
+    return _whatsapp_text(str(reply or ""))
+
+
+def _progress_mark(lead: dict) -> tuple:
+    about = _about(lead)
+    whatsapp = lead.get("whatsapp") or {}
+    return (
+        next_need(lead),
+        about.get("website_url") or "",
+        about.get("listing_name") or "",
+        (about.get("transcript") or "")[:200],
+        tuple((row["label"], row["value"]) for row in fact_rows(lead)),
+        bool(lead.get("confirmed")),
+        bool(whatsapp.get("website_confirmed")),
+        resources_done(lead),
+        (_design(lead).get("reference_url") or ""),
+    )
+
+
+def _step_in_progress(lead: dict) -> bool:
+    whatsapp = lead.get("whatsapp") or {}
+    need = next_need(lead)
+    if need == "source":
+        # Count only after a lookup has already been tried, so choosing Website is not treated as stuck.
+        return bool(whatsapp.get("last_lookup"))
+    if need == "confirm":
+        return bool(fact_rows(lead) or has_source(lead))
+    if need == "resources":
+        return bool(lead.get("confirmed"))
+    if need == "design":
+        return resources_done(lead)
+    return False
+
+
+def _stuck_handoff_text(lead: dict) -> str:
+    need = next_need(lead)
+    choice = ((lead.get("whatsapp") or {}).get("source_choice") or "").strip()
+    if need == "source" and choice == "google":
+        trouble = "I am having trouble finding your Google Business."
+    elif need == "source" and choice == "words":
+        trouble = "I am having trouble noting your business details."
+    elif need == "source":
+        trouble = "I am having trouble finding your website."
+    elif need == "confirm":
+        trouble = "I am having trouble confirming your business details."
+    elif need == "design":
+        trouble = "I am having trouble getting a design reference."
+    else:
+        trouble = "I am having trouble finishing this step."
+    return f"Hi, {trouble} I am connecting you with a Plug agent who will assist you further."
+
+
+def _stuck_retry_text(lead: dict) -> str:
+    need = next_need(lead)
+    choice = ((lead.get("whatsapp") or {}).get("source_choice") or "").strip()
+    lookup = (lead.get("whatsapp") or {}).get("last_lookup") or {}
+    tried = str(lookup.get("tried") or "").strip()
+    if need == "source" and choice == "google":
+        return "Please send the Google Business name again."
+    if need == "source" and choice == "words":
+        return "Please describe the business in your own words again."
+    if need == "source":
+        if tried:
+            return f"I couldn't open *{tried}*. Please send your website name again."
+        return "Please send your website name again."
+    if need == "confirm":
+        return "Please check the details and tell me if they look right."
+    if need == "design":
+        return "Please send a website whose design you like."
+    return "Please send that detail again."
+
+
+def _real_handoff_reason(lead: dict) -> bool:
+    lookup = (lead.get("whatsapp") or {}).get("last_lookup") or {}
+    signals = lookup.get("signals") or {}
+    return bool(signals.get("login_or_account") or signals.get("cart_checkout_or_payment"))
+
+
+def _apply_stuck_handoff(before: dict, after: dict, reply: str | dict) -> str | dict:
+    """If the same step stays stuck, stop asking again and hand off."""
+    whatsapp = after.get("whatsapp") or {}
+    if _progress_mark(after) != _progress_mark(before):
+        _save_fields(after["id"], {"whatsapp.stuck_count": 0, "whatsapp.stuck_need": next_need(after)})
+        return reply
+    if not _step_in_progress(after):
+        if whatsapp.get("wants_human"):
+            return reply
+        _save_fields(after["id"], {"whatsapp.stuck_count": 0, "whatsapp.stuck_need": next_need(after)})
+        return reply
+    need = next_need(after)
+    count = int(whatsapp.get("stuck_count") or 0)
+    if (whatsapp.get("stuck_need") or need) != need:
+        count = 0
+    count += 1
+    _save_fields(after["id"], {"whatsapp.stuck_count": count, "whatsapp.stuck_need": need})
+    if count <= STUCK_TURNS:
+        if whatsapp.get("wants_human") and not _real_handoff_reason(after):
+            _save_fields(after["id"], {
+                "whatsapp.wants_human": False,
+                "whatsapp.handoff_reason": "",
+                "whatsapp.stage": "source" if need == "source" else need,
+            })
+            return _stuck_retry_text(after)
+        return reply
+    text = _stuck_handoff_text(after)
+    _save_fields(after["id"], {
+        "whatsapp.wants_human": True,
+        "whatsapp.handoff_reason": "The conversation stayed stuck on the same step.",
+        "whatsapp.stage": "handoff",
+    })
+    return text
+
+
+def _handoff_followup(lead: dict) -> str | None:
+    """After handoff, answer a few more times, then leave the chat for a person."""
+    whatsapp = lead.get("whatsapp") or {}
+    if not whatsapp.get("wants_human"):
+        return None
+    count = int(whatsapp.get("handoff_followups") or 0)
+    if count >= HANDOFF_FOLLOWUPS:
+        return ""
+    _save_fields(lead["id"], {"whatsapp.handoff_followups": count + 1, "whatsapp.stage": "handoff"})
+    return HANDOFF_FOLLOWUP_TEXT
 
 
 def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None) -> str | dict:
     """One customer message. The model calls tools; the backend runs them; then the model writes the reply."""
     spoken = _customer_text(text, message_type, metadata, lead)
     current = _leads().find_one({"id": lead["id"]}) or lead
+    before = json.loads(json.dumps(current, default=str))
+    choice = ((metadata or {}).get("reply_title") or spoken or "").strip()
+    if choice in {"Website", "Google Business", "I'll tell you"}:
+        mapped = {"Website": "website", "Google Business": "google", "I'll tell you": "words"}[choice]
+        _save_fields(current["id"], {"whatsapp.source_choice": mapped})
+        current = _leads().find_one({"id": lead["id"]}) or current
+        before = json.loads(json.dumps(current, default=str))
     history = _history(current)
     if not history or history[-1].get("content") != spoken:
         history.append({"role": "user", "content": spoken[:8000]})
@@ -1352,8 +1599,8 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
         and "Website" in reply
         and "Google Business" in reply
     ):
-        return {"text": reply[:2000], "buttons": SOURCE_BUTTONS}
-    return reply[:2000]
+        return _apply_stuck_handoff(before, fresh, {"text": reply[:2000], "buttons": SOURCE_BUTTONS})
+    return _apply_stuck_handoff(before, fresh, reply[:2000])
 
 
 def handle_website_brief_message(
@@ -1391,12 +1638,16 @@ def handle_website_brief_message(
     stage = ((lead.get("whatsapp") or {}).get("stage") or "awaiting_reply")
     _remember(lead["id"], "user", preview, stage)
     reply = ""
+    followup = _handoff_followup(lead)
 
-    try:
-        reply = _agent_turn(lead, label or text, message_type, incoming_metadata)
-    except Exception as exc:
-        print(f"WEBSITE BRIEF turn failed: {type(exc).__name__}: {exc}", flush=True)
-        reply = ""
+    if followup is None:
+        try:
+            reply = _agent_turn(lead, label or text, message_type, incoming_metadata)
+        except Exception as exc:
+            print(f"WEBSITE BRIEF turn failed: {type(exc).__name__}: {exc}", flush=True)
+            reply = ""
+    else:
+        reply = followup
 
     if reply:
         try:
@@ -1406,10 +1657,11 @@ def handle_website_brief_message(
             sent = _reply_text(reply)
         current = (_leads().find_one({"id": lead["id"]}) or {}).get("whatsapp", {}).get("stage") or stage
         _remember(lead["id"], "assistant", sent, current)
-        saved = _leads().find_one({"id": lead["id"]}) or {}
-        if conversation and (saved.get("whatsapp") or {}).get("wants_human"):
-            from backend.bot.storage import set_conversation_bot_paused
-            set_conversation_bot_paused(conversation.id, True)
+    saved = _leads().find_one({"id": lead["id"]}) or {}
+    followups = int((saved.get("whatsapp") or {}).get("handoff_followups") or 0)
+    if conversation and (saved.get("whatsapp") or {}).get("wants_human") and followups >= HANDOFF_FOLLOWUPS:
+        from backend.bot.storage import set_conversation_bot_paused
+        set_conversation_bot_paused(conversation.id, True)
     _save_fields(lead["id"], {"whatsapp.last_handled_at": _now()})
     return {
         "mode": "website_brief",
@@ -1519,11 +1771,15 @@ def drain_website_replies() -> int:
             message_type = message.get("message_type") or "text"
             stage = ((current.get("whatsapp") or {}).get("stage") or "awaiting_reply")
             _remember(lead["id"], "user", text or "Message", stage)
-            try:
-                reply = _agent_turn(current, text, message_type, message.get("metadata"))
-            except Exception as exc:
-                print(f"WEBSITE BRIEF turn failed: {type(exc).__name__}: {exc}", flush=True)
-                reply = ""
+            followup = _handoff_followup(current)
+            if followup is None:
+                try:
+                    reply = _agent_turn(current, text, message_type, message.get("metadata"))
+                except Exception as exc:
+                    print(f"WEBSITE BRIEF turn failed: {type(exc).__name__}: {exc}", flush=True)
+                    reply = ""
+            else:
+                reply = followup
             if reply:
                 try:
                     sent_text = _deliver(account, phone, reply)
@@ -1532,6 +1788,14 @@ def drain_website_replies() -> int:
                     _remember(lead["id"], "assistant", sent_text, current_stage)
                 except Exception as exc:
                     print(f"WEBSITE BRIEF send failed: {type(exc).__name__}", flush=True)
+            saved = _leads().find_one({"id": lead["id"]}) or current
+            followups = int((saved.get("whatsapp") or {}).get("handoff_followups") or 0)
+            if (saved.get("whatsapp") or {}).get("wants_human") and followups >= HANDOFF_FOLLOWUPS:
+                from backend.bot.storage import get_conversation_for_contact, set_conversation_bot_paused
+
+                conversation = get_conversation_for_contact(account.id, phone)
+                if conversation:
+                    set_conversation_bot_paused(conversation.id, True)
             _leads().update_one(
                 {"id": lead["id"]},
                 {"$set": {"whatsapp.last_handled_at": message.get("created_at"), "updated_at": _now()}},
