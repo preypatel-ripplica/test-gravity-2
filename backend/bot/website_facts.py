@@ -164,6 +164,28 @@ def _http_url(raw: str) -> str:
     return text
 
 
+def _challenge_page(html: str) -> bool:
+    text = (html or "").casefold()
+    return "checking your browser" in text or "just a moment" in text and "challenge" in text
+
+
+def _browser_html(url: str) -> str:
+    """Open a page that blocks a plain download, then return the rendered HTML."""
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as playwright:
+        try:
+            browser = playwright.chromium.launch(channel="chrome", headless=True)
+        except Exception:
+            browser = playwright.chromium.launch(headless=True)
+        page = browser.new_page()
+        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        page.wait_for_timeout(5000)
+        html = page.content()
+        browser.close()
+    return html[:_MAX_HTML]
+
+
 async def _get(client: httpx.AsyncClient, url: str) -> str:
     current = url
     for _ in range(4):
@@ -175,8 +197,14 @@ async def _get(client: httpx.AsyncClient, url: str) -> str:
             location = response.headers.get("location") or ""
             current = urljoin(current, location)
             continue
+        html = response.text or ""
+        if response.status_code >= 400 or _challenge_page(html):
+            html = await asyncio.to_thread(_browser_html, current)
+            if _challenge_page(html):
+                raise ValueError("That link can't be read.")
+            return html[:_MAX_HTML]
         response.raise_for_status()
-        return response.text[:_MAX_HTML]
+        return html[:_MAX_HTML]
     raise ValueError("That link can't be read.")
 
 
@@ -336,26 +364,13 @@ def _accepted_fact(label: str, value: str, source: str) -> bool:
 
 
 def _gemini_json(source_text: str) -> str:
-    """Same fact prompt as the website form. Uses PlugAI's Gemini key."""
-    import requests
+    """Same fact prompt as the website form. Vertex Gemini reads the source."""
+    from backend.bot.gemini_vertex import generate_json
 
-    api_key = (os.getenv("GEMINI_API_KEY") or "").strip()
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is not set")
-    model = (os.getenv("FACTS_MODEL") or "gemini-3.5-flash-lite").strip()
-    response = requests.post(
-        f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}",
-        json={
-            "contents": [{
-                "parts": [{"text": f"{_FACT_INSTRUCTIONS}\n\nTEXT:\n{source_text[:_MAX_TEXT]}"}],
-            }],
-            "generationConfig": {"temperature": 0, "responseMimeType": "application/json"},
-        },
-        timeout=25,
+    return generate_json(
+        _FACT_INSTRUCTIONS,
+        prompt=f"TEXT:\n{source_text[:_MAX_TEXT]}",
     )
-    response.raise_for_status()
-    data = response.json()
-    return data["candidates"][0]["content"]["parts"][0]["text"] or ""
 
 
 async def _facts_from_model(source_text: str) -> list[dict[str, str]]:
@@ -397,7 +412,7 @@ def _unwrap_ddg(href: str) -> str:
     return href
 
 
-def _search_hits(html: str) -> tuple[str, list[str]]:
+def _search_hits(html: str, limit: int = _MAX_PAGES) -> tuple[str, list[str]]:
     page = _Page()
     try:
         page.feed(html)
@@ -411,9 +426,11 @@ def _search_hits(html: str) -> tuple[str, list[str]]:
         host = (parsed.hostname or "").lower()
         if parsed.scheme not in {"http", "https"} or not host or host in _SKIP_HOSTS:
             continue
+        if host == "wikipedia.org" or host.endswith(".wikipedia.org") or host.endswith(".wikipedia.com"):
+            continue
         if absolute not in urls:
             urls.append(absolute)
-        if len(urls) == _MAX_PAGES:
+        if len(urls) == limit:
             break
     return snippets, urls
 
@@ -648,4 +665,7 @@ async def extract_facts(payload: dict) -> dict:
     facts = _merge(modeled, heuristic) if source == "voice" else _merge(heuristic, modeled)
     if not facts and not note:
         note = "We couldn't find clear facts there. Add what we should use."
-    return {"facts": facts, "note": note}
+    body = {"facts": facts, "note": note}
+    if payload.get("include_page"):
+        body["text"] = source_text
+    return body
