@@ -6,6 +6,13 @@ import LocalReferenceAttach, { uploadLocalReferences } from '../components/Local
 import YtThumbnailFrame from '../components/YtThumbnailFrame'
 import VideoUrlAttachField from '../components/VideoUrlAttachField'
 import PublishProgressBusy from '../components/PublishProgressBusy'
+import YoutubePublishOptions, {
+  defaultYoutubePublishAt,
+  youtubePublishButtonLabel,
+  youtubeScheduleError,
+  youtubeSuccessMessage,
+  youtubeUploadFields,
+} from '../components/YoutubePublishOptions'
 import { useAuth } from '../context/AuthContext'
 import { useUI } from '../context/UIContext'
 
@@ -96,6 +103,9 @@ export default function ClientPostVideo() {
   const [refinePrompt, setRefinePrompt] = useState('')
   const [postingBusy, setPostingBusy] = useState(false)
   const [publishStage, setPublishStage] = useState('')
+  const [youtubePrivacy, setYoutubePrivacy] = useState('public')
+  const [youtubeTiming, setYoutubeTiming] = useState('immediate')
+  const [youtubePublishAt, setYoutubePublishAt] = useState(defaultYoutubePublishAt)
   const [previewLang, setPreviewLang] = useState('hinglish')
 
   const loadPlan = useCallback(async () => {
@@ -351,6 +361,13 @@ export default function ClientPostVideo() {
       setPageError('Please provide a social video URL.')
       return
     }
+    if (postToYT) {
+      const scheduleError = youtubeScheduleError(youtubeTiming, youtubePublishAt)
+      if (scheduleError) {
+        setPageError(scheduleError)
+        return
+      }
+    }
 
     setPostingBusy(true)
     setPublishStage('Starting publish…')
@@ -376,6 +393,11 @@ export default function ClientPostVideo() {
           post_to_youtube: postToYT,
           post_to_instagram: postToIG,
           post_to_facebook: postToFB,
+          ...(postToYT ? youtubeUploadFields({
+            privacy: youtubePrivacy,
+            timing: youtubeTiming,
+            publishAt: youtubePublishAt,
+          }) : {}),
           topic_id: activeItem.topic_id || activeItem.id,
           language: postToYT ? anchor?.language : previewLang,
           social_source_url: socialFile,
@@ -403,7 +425,16 @@ export default function ClientPostVideo() {
       if (data?.warnings?.length) {
         toast(data.warnings.join(' '), 'success')
       } else if (!data?.errors?.length) {
-        toast('Video posted successfully!', 'success')
+        toast(
+          !postToYT || (youtubeTiming === 'immediate' && youtubePrivacy === 'public')
+            ? 'Video posted successfully!'
+            : youtubeSuccessMessage({
+                postToYT,
+                timing: youtubeTiming,
+                privacy: youtubePrivacy,
+              }),
+          'success',
+        )
       }
       if (!data?.errors?.length) {
         setVideoUrlsByChannel({})
@@ -747,6 +778,22 @@ export default function ClientPostVideo() {
                     </div>
                   )}
 
+                  {postToYT && (
+                    <div style={{ marginBottom: '20px' }}>
+                      <YoutubePublishOptions
+                        privacy={youtubePrivacy}
+                        timing={youtubeTiming}
+                        publishAt={youtubePublishAt}
+                        onPrivacy={setYoutubePrivacy}
+                        onTiming={setYoutubeTiming}
+                        onPublishAt={setYoutubePublishAt}
+                        disabled={postingBusy}
+                        showSocialNote={postToIG || postToFB}
+                        rounded
+                      />
+                    </div>
+                  )}
+
                   <button
                     className="btn btn-primary btn-block"
                     style={{ padding: '14px', fontSize: '1.05em', fontWeight: '500', borderRadius: '12px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px' }}
@@ -757,7 +804,7 @@ export default function ClientPostVideo() {
                       <PublishProgressBusy active={postingBusy} stage={publishStage} />
                     ) : (
                       <>
-                        <i className="fa-solid fa-paper-plane" /> Publish Video
+                        <i className="fa-solid fa-paper-plane" /> {youtubePublishButtonLabel({ postToYT, timing: youtubeTiming })}
                       </>
                     )}
                   </button>

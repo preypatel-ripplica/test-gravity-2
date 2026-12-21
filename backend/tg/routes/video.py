@@ -26,6 +26,7 @@ from backend.tg.services.youtube_api import (
     fetch_channel_analytics,
     fit_social_caption,
     publish_platforms,
+    resolve_youtube_upload_options,
     sync_videos_from_youtube,
 )
 
@@ -1248,6 +1249,17 @@ def _execute_video_upload(
         post_to_instagram = post_to_instagram and include["instagram"]
         post_to_facebook = post_to_facebook and include["facebook"]
     jobs = _upload_jobs(body) if post_to_youtube else []
+    youtube_privacy = "public"
+    youtube_publish_at = None
+    if post_to_youtube:
+        try:
+            youtube_privacy, youtube_publish_at = resolve_youtube_upload_options(
+                body.youtube_privacy,
+                body.youtube_timing,
+                body.youtube_publish_at,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     for job in jobs:
         _resolve_ids(username, client_id, job.get("channel_id"))
 
@@ -1354,8 +1366,17 @@ def _execute_video_upload(
                     on_status=lambda _line, name=label: _emit_stage(
                         f"YouTube is processing the video ({name})…"
                     ),
+                    privacy_status=youtube_privacy,
+                    publish_at=youtube_publish_at,
                 )
-                _emit_stage(f"YouTube video is live ({label}).")
+                if youtube_publish_at:
+                    _emit_stage(f"YouTube video is scheduled ({label}).")
+                elif youtube_privacy == "unlisted":
+                    _emit_stage(f"YouTube video is unlisted ({label}).")
+                elif youtube_privacy == "private":
+                    _emit_stage(f"YouTube video is private ({label}).")
+                else:
+                    _emit_stage(f"YouTube video is live ({label}).")
                 _record(
                     client_id=client_id,
                     channel_id=job["channel_id"],

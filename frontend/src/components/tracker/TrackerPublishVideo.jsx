@@ -4,6 +4,13 @@ import VideoUrlAttachField from '../VideoUrlAttachField'
 import PublishProgressBusy from '../PublishProgressBusy'
 import { notifyConnectionExpired } from '../ConnectionExpiryBanner'
 import { LANG_LABELS, localeHasTitle, maybeAdvanceStage } from './trackerUtils'
+import YoutubePublishOptions, {
+  defaultYoutubePublishAt,
+  youtubePublishButtonLabel,
+  youtubeScheduleError,
+  youtubeSuccessMessage,
+  youtubeUploadFields,
+} from '../YoutubePublishOptions'
 
 function languageLabel(key) {
   return LANG_LABELS[key] || key || 'Unassigned'
@@ -21,6 +28,9 @@ export default function TrackerPublishVideo({ card, weekContext, onChange }) {
   const [socialVideoLink, setSocialVideoLink] = useState('')
   const [busy, setBusy] = useState(false)
   const [publishStage, setPublishStage] = useState('')
+  const [youtubePrivacy, setYoutubePrivacy] = useState('public')
+  const [youtubeTiming, setYoutubeTiming] = useState('immediate')
+  const [youtubePublishAt, setYoutubePublishAt] = useState(defaultYoutubePublishAt)
 
   const selectedYtChannels = useMemo(
     () => channels.filter((c) => selectedChannelIds.includes(c.id)),
@@ -69,6 +79,13 @@ export default function TrackerPublishVideo({ card, weekContext, onChange }) {
       toast('Please provide a social video URL.', 'error')
       return
     }
+    if (postToYT) {
+      const scheduleError = youtubeScheduleError(youtubeTiming, youtubePublishAt)
+      if (scheduleError) {
+        toast(scheduleError, 'error')
+        return
+      }
+    }
 
     setBusy(true)
     setPublishStage('Starting publish…')
@@ -95,6 +112,11 @@ export default function TrackerPublishVideo({ card, weekContext, onChange }) {
           post_to_youtube: postToYT,
           post_to_instagram: postToIG,
           post_to_facebook: postToFB,
+          ...(postToYT ? youtubeUploadFields({
+            privacy: youtubePrivacy,
+            timing: youtubeTiming,
+            publishAt: youtubePublishAt,
+          }) : {}),
           topic_id: card.topic_id,
           language: postToYT ? anchor?.language : socialLang,
           social_source_url: socialFile,
@@ -122,7 +144,11 @@ export default function TrackerPublishVideo({ card, weekContext, onChange }) {
       if (warnings.length) {
         toast(warnings.join(' '), 'success')
       } else if (!errors.length) {
-        toast('Video posted.', 'success')
+        toast(youtubeSuccessMessage({
+          postToYT,
+          timing: youtubeTiming,
+          privacy: youtubePrivacy,
+        }), 'success')
       }
       if (!errors.length) {
         setVideoUrlsByChannel({})
@@ -244,12 +270,25 @@ export default function TrackerPublishVideo({ card, weekContext, onChange }) {
             </div>
           )}
 
+          {postToYT && (
+            <YoutubePublishOptions
+              privacy={youtubePrivacy}
+              timing={youtubeTiming}
+              publishAt={youtubePublishAt}
+              onPrivacy={setYoutubePrivacy}
+              onTiming={setYoutubeTiming}
+              onPublishAt={setYoutubePublishAt}
+              disabled={busy}
+              showSocialNote={postToIG || postToFB}
+            />
+          )}
+
           <button type="button" className="btn btn-primary" disabled={busy} onClick={handlePublish}>
             {busy ? (
               <PublishProgressBusy active={busy} stage={publishStage} />
             ) : (
               <>
-                <i className="fa-solid fa-paper-plane" /> Publish Video
+                <i className="fa-solid fa-paper-plane" /> {youtubePublishButtonLabel({ postToYT, timing: youtubeTiming })}
               </>
             )}
           </button>

@@ -1,5 +1,5 @@
 from __future__ import annotations
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import re
 from typing import Optional
 
@@ -396,7 +396,54 @@ def fit_social_caption(caption: str | None) -> str:
     return clamp_text(caption, min(IG_CAPTION_MAX, FB_DESCRIPTION_MAX))
 
 
-def youtube_upload_body(title: str, description: str, tags: list | None, channel_id: str) -> dict:
+YT_PRIVACY_VALUES = {"public", "unlisted", "private"}
+YT_TIMING_VALUES = {"immediate", "scheduled"}
+IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+
+def youtube_publish_at_iso(value: str | None) -> str:
+    """Convert an IST picker value to YouTube publishAt with +05:30. Reject past times."""
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("Choose a YouTube schedule date and time.")
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("Invalid YouTube schedule date and time.") from exc
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=IST_TZ)
+    else:
+        parsed = parsed.astimezone(IST_TZ)
+    if parsed <= datetime.now(IST_TZ):
+        raise ValueError("YouTube schedule time must be in the future.")
+    return parsed.strftime("%Y-%m-%dT%H:%M:%S+05:30")
+
+
+def resolve_youtube_upload_options(
+    privacy: str | None = "public",
+    timing: str | None = "immediate",
+    publish_at: str | None = None,
+) -> tuple[str, str | None]:
+    """Return (privacyStatus, publishAt). Scheduled uploads are always private."""
+    privacy_status = str(privacy or "public").strip().lower() or "public"
+    youtube_timing = str(timing or "immediate").strip().lower() or "immediate"
+    if privacy_status not in YT_PRIVACY_VALUES:
+        raise ValueError("YouTube visibility must be public, unlisted, or private.")
+    if youtube_timing not in YT_TIMING_VALUES:
+        raise ValueError("YouTube timing must be immediate or scheduled.")
+    if youtube_timing == "scheduled":
+        return "private", youtube_publish_at_iso(publish_at)
+    return privacy_status, None
+
+
+def youtube_upload_body(
+    title: str,
+    description: str,
+    tags: list | None,
+    channel_id: str,
+    privacy_status: str = "public",
+    publish_at: str | None = None,
+) -> dict:
     safe_title = clamp_text(title, YT_TITLE_MAX).strip() or "Untitled"
     snippet = {
         "title": safe_title,
@@ -407,12 +454,16 @@ def youtube_upload_body(title: str, description: str, tags: list | None, channel
     safe_tags = sanitize_youtube_tags(tags)
     if safe_tags:
         snippet["tags"] = safe_tags
+    status = {
+        "privacyStatus": privacy_status if privacy_status in YT_PRIVACY_VALUES else "public",
+        "selfDeclaredMadeForKids": False,
+    }
+    if publish_at:
+        status["privacyStatus"] = "private"
+        status["publishAt"] = publish_at
     return {
         "snippet": snippet,
-        "status": {
-            "privacyStatus": "public",
-            "selfDeclaredMadeForKids": False,
-        },
+        "status": status,
     }
 
 
@@ -620,6 +671,8 @@ def upload_video_to_youtube(
     thumbnail_path: str = None,
     on_progress=None,
     on_status=None,
+    privacy_status: str = "public",
+    publish_at: str | None = None,
 ) -> tuple[str, str | None]:
     """
     Uploads a video to YouTube, and sets the thumbnail if provided.
@@ -634,7 +687,14 @@ def upload_video_to_youtube(
             flush=True,
         )
 
-        body = youtube_upload_body(title, description, tags, channel_id)
+        body = youtube_upload_body(
+            title,
+            description,
+            tags,
+            channel_id,
+            privacy_status=privacy_status,
+            publish_at=publish_at,
+        )
 
         chunk_bytes = 8 * 1024 * 1024
         media = MediaFileUpload(video_path, chunksize=chunk_bytes, resumable=True)

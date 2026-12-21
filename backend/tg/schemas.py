@@ -1,6 +1,6 @@
 from __future__ import annotations
 from datetime import date
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -1437,6 +1437,9 @@ class VideoUploadRequest(BaseModel):
     social_drive_link: Optional[str] = None
     channels: List[VideoUploadChannel] = []
     stream_progress: bool = False
+    youtube_privacy: Literal["public", "unlisted", "private"] = "public"
+    youtube_timing: Literal["immediate", "scheduled"] = "immediate"
+    youtube_publish_at: Optional[str] = None
 
 
 # Google Business Profile request bodies
