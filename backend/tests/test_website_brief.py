@@ -3,15 +3,19 @@
 from types import SimpleNamespace
 
 from backend.bot.website_brief import (
-    HANDOFF_FOLLOWUP_TEXT,
-    HANDOFF_FOLLOWUPS,
+    HANDOFF_TEXT,
     HISTORY_TURNS,
+    OUT_OF_SCOPE_TEXT,
+    SKIP_BUTTONS,
     SOURCE_BUTTONS,
     SOURCE_TEXT,
+    YES_BUTTONS,
     _agent_turn,
+    _asks_for_human,
     _find_website,
     _apply_stuck_handoff,
     _handoff_followup,
+    _out_of_scope,
     _page_signals,
     _run_tool,
     _stuck_handoff_text,
@@ -129,15 +133,13 @@ def test_whatsapp_bold_uses_one_asterisk():
     assert _whatsapp_text("I found **https://drvikrambaruakaushik.com**.") == "I found *https://drvikrambaruakaushik.com*."
 
 
-def test_handoff_followups_stop_after_three_replies(monkeypatch):
+def test_handoff_pauses_instead_of_answering_again(monkeypatch):
     lead = _lead()
     lead["whatsapp"]["wants_human"] = True
     store = _Leads(lead)
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
-    replies = [_handoff_followup(store.doc) for _ in range(HANDOFF_FOLLOWUPS + 1)]
-    assert replies[:HANDOFF_FOLLOWUPS] == [HANDOFF_FOLLOWUP_TEXT] * HANDOFF_FOLLOWUPS
-    assert replies[-1] == ""
-    assert store.doc["whatsapp"]["handoff_followups"] == HANDOFF_FOLLOWUPS
+    assert _handoff_followup(store.doc) == ""
+    assert _agent_turn(store.doc, "hello again", "text", None) == ""
 
 
 def test_an_incomplete_website_name_asks_from_the_found_address(monkeypatch):
@@ -276,6 +278,96 @@ def test_a_spoken_correction_is_saved(monkeypatch):
     assert cities == ["Delhi"]
 
 
+def test_failed_google_lookup_does_not_count_as_a_source():
+    from backend.bot.website_brief import has_source
+
+    lead = _lead(about={"source": "google", "listing_name": "Dr Anuj Singh"})
+    lead["whatsapp"]["last_lookup"] = {"source": "google", "loaded": False, "facts": []}
+    assert has_source(lead) is False
+    assert next_need(lead) == "source"
+
+
+def test_natural_agreement_can_confirm_facts(monkeypatch):
+    lead = _lead(extracted=[{"label": "Name", "value": "Northwind"}])
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    result = _run_tool(store.doc, "confirm_facts", {}, "looks good")
+    assert '"confirmed": true' in result
+
+
+def test_a_doctor_name_is_not_treated_as_a_website():
+    from backend.bot.website_brief import _first_url
+
+    assert _first_url("Dr.Anuj Singh orthopaedic kneesurgeon") == ""
+    assert _first_url("northwind.com") == "https://northwind.com"
+
+
+def test_google_lookup_keeps_a_dotted_doctor_name(monkeypatch):
+    store = _Leads(_lead())
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    seen = []
+
+    def fake_read(lead, source, **fields):
+        seen.append((source, fields.get("listing_name") or ""))
+        return {"source": source, "tried": fields.get("listing_name"), "loaded": True, "facts": [{"label": "Name", "value": "Dr. Anuj Singh"}]}
+
+    monkeypatch.setattr("backend.bot.website_brief._read_business", fake_read)
+    result = _run_tool(
+        store.doc,
+        "lookup_business",
+        {"query": "Dr.Anuj Singh orthopaedic kneesurgeon", "source": "google"},
+        "Dr.Anuj Singh orthopaedic kneesurgeon",
+    )
+    assert seen == [("google", "Dr.Anuj Singh orthopaedic kneesurgeon")]
+    assert "Dr. Anuj Singh" in result
+    assert "https://Dr.Anuj" not in result
+
+
+def test_skip_design_lets_the_brief_start(monkeypatch):
+    from backend.website_build.pipeline import compile_lead_brief
+
+    lead = _lead(
+        about={"source": "google", "listing_name": "Northwind Clinic"},
+        extracted=[{"label": "Name", "value": "Northwind Clinic"}],
+        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        last_step="resources",
+    )
+    lead["whatsapp"]["resources_done"] = True
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    skipped = _run_tool(store.doc, "skip_design", {}, "skip")
+    assert '"skipped": true' in skipped
+    assert next_need(store.doc) == "brief"
+    compiled = compile_lead_brief(store.doc)
+    assert compiled["ok"] is True
+
+
+def test_a_common_doctor_name_can_be_ambiguous():
+    from backend.bot.website_facts import listing_ambiguous, listing_candidates, underspecified_listing
+
+    candidates = listing_candidates([
+        "https://ramskinclinic.in/dr-anuj-singh/",
+        "https://www.hipandkneecenter.in/hipandkneecenter",
+    ])
+    assert underspecified_listing("Dr Anuj Singh")
+    assert not underspecified_listing("Dr.Anuj Singh orthopaedic kneesurgeon")
+    assert listing_ambiguous("I found multiple doctors named Dr. Anuj Singh in Chennai and Mumbai.", candidates)
+    assert not listing_ambiguous(
+        "Dr. Anuj Singh is an orthopaedic surgeon in Mumbai.",
+        listing_candidates([
+            "https://www.hipandkneecenter.in/hipandkneecenter",
+            "https://mumbai96.com/malad-west/ortho-doctors/dr-anuj-singh",
+        ]),
+    )
+
+
+def test_search_block_page_is_detected():
+    from backend.bot.website_facts import search_blocked
+
+    assert search_blocked("Unfortunately, bots use DuckDuckGo too. Please complete the following challenge")
+    assert search_blocked("Northwind Clinic Jaipur") is False
+
+
 def test_confirm_waits_until_the_customer_says_yes(monkeypatch):
     lead = _lead(extracted=[{"label": "Name", "value": "Northwind"}])
     store = _Leads(lead)
@@ -293,6 +385,35 @@ def test_insurance_payment_wording_is_not_a_checkout_site():
     signals = _page_signals("Which insurance / payment options are accepted? Book an appointment.")
     assert signals["cart_checkout_or_payment"] is False
     assert _page_signals("Add to cart and checkout")["cart_checkout_or_payment"] is True
+    assert _page_signals("Welcome to our online store")["commerce_site"] is True
+
+
+def test_human_request_hands_off_without_calling_the_model(monkeypatch):
+    store = _Leads(_lead())
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+
+    def fail_luna(**kwargs):
+        raise AssertionError("handoff should not call the model")
+
+    monkeypatch.setattr("backend.bot.website_brief._luna_create", fail_luna)
+    assert _asks_for_human("I need to talk to a human agent")
+    reply = _agent_turn(store.doc, "I need to talk to a human agent", "text", None)
+    assert reply == HANDOFF_TEXT
+    assert store.doc["whatsapp"]["wants_human"] is True
+
+
+def test_a_confirmed_shop_site_is_out_of_scope():
+    lead = _lead(
+        about={"source": "website", "website_url": "https://shop.example"},
+        confirmed=[{"label": "Name", "value": "Shop"}],
+    )
+    lead["whatsapp"]["last_lookup"] = {
+        "loaded": True,
+        "signals": _page_signals("Add to cart and checkout"),
+        "out_of_scope": True,
+    }
+    assert _out_of_scope(lead) is True
+    assert "out of scope" in OUT_OF_SCOPE_TEXT.casefold()
 
 
 def test_a_design_link_is_not_saved_as_the_current_website(monkeypatch):
@@ -307,7 +428,7 @@ def test_a_design_link_is_not_saved_as_the_current_website(monkeypatch):
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
     monkeypatch.setattr(
         "backend.bot.website_brief._extract_facts",
-        lambda source, **payload: ([{"label": "Name", "value": "Example"}], "Example clinic website"),
+        lambda source, **payload: ([{"label": "Name", "value": "Example"}], "Example clinic website", ""),
     )
     monkeypatch.setattr("backend.bot.website_facts._public_host", lambda host: host in {"example.com", "northwind.com", "dranilraheja.com"})
     result = _run_tool(store.doc, "lookup_business", {"query": "https://example.com", "source": "website"}, "https://example.com")
@@ -330,7 +451,7 @@ def test_a_design_link_is_not_saved_as_the_current_website(monkeypatch):
 
     monkeypatch.setattr(
         "backend.bot.website_brief._extract_facts",
-        lambda source, **payload: ([{"label": "Name", "value": "Example"}], "Example clinic website"),
+        lambda source, **payload: ([{"label": "Name", "value": "Example"}], "Example clinic website", ""),
     )
     result = _run_tool(store.doc, "save_design", {"url": "https://example.com"}, "https://example.com")
     assert '"saved": true' in result
@@ -362,8 +483,67 @@ def test_stuck_conversation_hands_off_on_the_third_try(monkeypatch):
     assert reply1 == "Please send your website name again."
     assert reply2 == "Please send your website name again."
     assert reply3 == _stuck_handoff_text(store.doc)
-    assert "Plug agent" in reply3
+    assert "Plug team member" in reply3
     assert store.doc["whatsapp"]["wants_human"] is True
+
+
+def test_confirm_reply_offers_a_yes_button(monkeypatch):
+    lead = _lead(
+        about={"source": "website", "website_url": "https://northwind.example"},
+        extracted=[{"label": "Name", "value": "Northwind Clinic"}],
+    )
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    monkeypatch.setattr(
+        "backend.bot.website_brief._luna_create",
+        lambda **kwargs: _response(text="Please check these details."),
+    )
+    reply = _agent_turn(store.doc, "please repeat the details", "text", None)
+    assert reply["buttons"] == YES_BUTTONS
+    assert not store.doc.get("confirmed")
+
+
+def test_skip_tap_marks_photos_optional_and_offers_skip_again(monkeypatch):
+    lead = _lead(
+        about={"source": "website", "website_url": "https://northwind.example"},
+        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+    )
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    monkeypatch.setattr(
+        "backend.bot.website_brief._luna_create",
+        lambda **kwargs: _response(text="We already chose a modern look. You can suggest a change, or skip."),
+    )
+    reply = _agent_turn(store.doc, "Skip", "button_reply", {"reply_title": "Skip"})
+    assert store.doc["whatsapp"]["resources_done"] is True
+    assert reply["text"].startswith("We already chose")
+    assert reply["buttons"] == SKIP_BUTTONS
+
+
+def test_skip_tap_after_direction_starts_the_build(monkeypatch):
+    lead = _lead(
+        about={"source": "website", "website_url": "https://northwind.example"},
+        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        build={
+            "direction": {"summary": "A modern clinic website"},
+            "approved": False,
+            "status": "direction_proposed",
+        },
+    )
+    lead["whatsapp"]["resources_done"] = True
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    started = {}
+
+    def fake_start(lead_id, notify=None, resume=False):
+        started["lead_id"] = lead_id
+        return {"ok": True, "status": "building", "started": True}
+
+    monkeypatch.setattr("backend.website_build.jobs.start_build_job", fake_start)
+    reply = _agent_turn(store.doc, "Skip", "button_reply", {"reply_title": "Skip"})
+    assert reply == "We've *started building* the website. I will share the preview link as soon as it is ready."
+    assert store.doc["build"]["approved"] is True
+    assert started["lead_id"] == "wlead:test"
 
 
 def test_handoff_marks_the_lead_for_a_person(monkeypatch):

@@ -1,4 +1,5 @@
 # Secrets / local env (NEVER commit)
+.wrangler/
 .env
 .env.*
 !.env.example
@@ -30,6 +31,7 @@ htmlcov/
 
 # Node / frontend
 frontend/node_modules/
+backend/var/
 frontend/dist/
 frontend/dist-ssr/
 frontend/dev-dist/
