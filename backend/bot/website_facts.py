@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import ipaddress
 import json
 import os
@@ -70,6 +71,7 @@ class _Page(HTMLParser):
         self.links: list[str] = []
         self.jsonld: list[str] = []
         self.metas: list[dict[str, str]] = []
+        self.images: list[dict[str, str]] = []
         self.h1 = ""
         self._skip = 0
         self._json = False
@@ -95,6 +97,11 @@ class _Page(HTMLParser):
             self.links.append(ad["href"])
         if tag == "meta":
             self.metas.append(ad)
+        if tag == "img" and (ad.get("src") or ad.get("data-src")):
+            self.images.append({
+                "src": ad.get("src") or ad.get("data-src") or "",
+                "alt": ad.get("alt") or "",
+            })
 
     def handle_endtag(self, tag: str) -> None:
         if tag == "script" and self._json:
@@ -218,10 +225,11 @@ def _meta(page: _Page, names: set[str]) -> str:
 
 def _add(facts: list[dict[str, str]], label: str, value: str) -> None:
     label = " ".join(label.split())[:40]
+    value = html.unescape(re.sub(r"<[^>]+>", " ", value or ""))
     value = " ".join(value.split())[:400]
     if len(label) < 2 or len(value) < 2:
         return
-    if value.casefold() in _NAV:
+    if value.casefold() in _NAV or value.casefold() in {"@type, name", "@type", "name"}:
         return
     key = label.casefold()
     existing = {row["label"].casefold(): row["value"].casefold() for row in facts}
@@ -320,6 +328,51 @@ def facts_from_html(html: str, page_url: str = "") -> tuple[list[dict[str, str]]
     return facts[:_MAX_FACTS], page.text[:_MAX_TEXT], same_host
 
 
+_SKIP_IMAGE = (
+    "sprite", "pixel", "tracking", "1x1", "blank.", "spacer", "icon-", "favicon", ".ico",
+    "menu", "hamburger", "arrow", "chevron", "close-btn", "search",
+    "hero-combined", "banner-", "/banner", "placeholder",
+)
+
+
+def images_from_html(html: str, page_url: str = "") -> list[dict[str, str]]:
+    page = _Page()
+    try:
+        page.feed(html)
+    except Exception:
+        return []
+    found: list[dict[str, str]] = []
+    seen = set()
+    og = ""
+    for item in page.metas:
+        key = (item.get("property") or item.get("name") or "").lower()
+        if key in {"og:image", "twitter:image"} and item.get("content"):
+            og = item.get("content") or ""
+            break
+    rows = ([{"src": og, "alt": "photo"}] if og else []) + page.images
+    for item in rows:
+        src = urljoin(page_url, item.get("src") or "")
+        parsed = urlparse(src)
+        if parsed.scheme not in {"http", "https"}:
+            continue
+        lowered = src.casefold()
+        if any(skip in lowered for skip in _SKIP_IMAGE):
+            continue
+        if src in seen:
+            continue
+        seen.add(src)
+        alt = _clean_image_alt(item.get("alt") or "")
+        kind = "logo" if "logo" in f"{alt} {lowered}" else "photo"
+        found.append({"url": src, "filename": parsed.path.rsplit("/", 1)[-1] or kind, "kind": kind, "alt": alt})
+        if len(found) >= 12:
+            break
+    return found
+
+
+def _clean_image_alt(value: str) -> str:
+    return " ".join((value or "").split())[:80]
+
+
 def _grounded(value: str, source: str) -> bool:
     folded_source = re.sub(r"\s+", " ", source).casefold()
     folded_value = re.sub(r"\s+", " ", value).casefold()
@@ -412,6 +465,151 @@ def _unwrap_ddg(href: str) -> str:
     return href
 
 
+_DIRECTORY_HOSTS = {
+    "magicpin.in",
+    "practo.com",
+    "apollo247.com",
+    "apollocradle.com",
+    "healthfinder.in",
+    "justdial.com",
+    "lybrate.com",
+    "facebook.com",
+    "instagram.com",
+}
+
+
+def listing_candidates(urls: list[str]) -> list[dict[str, str]]:
+    found = []
+    seen = set()
+    for url in urls:
+        host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+        if not host or host in seen:
+            continue
+        seen.add(host)
+        found.append({"url": url, "host": host})
+    return found
+
+
+_LISTING_CITIES = (
+    "mumbai", "delhi", "chennai", "bengaluru", "bangalore", "hyderabad",
+    "pune", "kolkata", "jaipur", "ahmedabad",
+)
+_LISTING_DETAILS = (
+    "ortho", "orthopaedic", "orthopedic", "knee", "hip", "skin", "derma",
+    "dental", "dentist", "clinic", "hospital", "centre", "center", "surgeon",
+) + _LISTING_CITIES
+
+
+def underspecified_listing(query: str) -> bool:
+    folded = " ".join((query or "").casefold().split())
+    tokens = re.findall(r"[a-z]+", folded)
+    titles = {"dr", "doctor", "mr", "mrs", "ms", "prof"}
+    name_tokens = [token for token in tokens if token not in titles]
+    return 1 <= len(name_tokens) <= 3 and not any(detail in folded for detail in _LISTING_DETAILS)
+
+
+def listing_ambiguous(snippets: str, candidates: list[dict[str, str]]) -> bool:
+    text = (snippets or "").casefold()
+    hosts = [item.get("host") or "" for item in candidates if item.get("host")]
+    cities = [city for city in _LISTING_CITIES if city in text]
+    if re.search(r"\bmultiple\b", text) and (len(hosts) > 1 or len(set(cities)) > 1):
+        return True
+    official = [host for host in hosts if host not in _DIRECTORY_HOSTS]
+    return len(set(official)) > 1 and len(set(cities)) > 1
+
+
+def search_blocked(html: str) -> bool:
+    folded = (html or "").casefold()
+    return (
+        "bots use duckduckgo" in folded
+        or "complete the following challenge" in folded
+        or "confirm this search was made by a human" in folded
+    )
+
+
+def _citation_urls(response) -> list[str]:
+    urls: list[str] = []
+    seen: set[str] = set()
+    for item in getattr(response, "output", []) or []:
+        for part in getattr(item, "content", []) or []:
+            for ann in getattr(part, "annotations", None) or []:
+                url = getattr(ann, "url", None) or getattr(ann, "href", None)
+                if url and url not in seen:
+                    seen.add(url)
+                    urls.append(url)
+        action = getattr(item, "action", None)
+        sources = getattr(action, "sources", None) or []
+        for src in sources:
+            url = getattr(src, "url", None) if not isinstance(src, dict) else src.get("url")
+            if url and url not in seen:
+                seen.add(url)
+                urls.append(url)
+    return urls
+
+
+def openai_search(query: str, limit: int = 8) -> tuple[str, list[str]]:
+    """Find public pages for a business name when HTML search is blocked."""
+    from pathlib import Path
+
+    from dotenv import load_dotenv
+
+    load_dotenv(Path(__file__).resolve().parents[1] / ".env", override=False)
+    api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
+    if not api_key or len((query or "").strip()) < 2:
+        return "", []
+    from openai import OpenAI
+
+    client = OpenAI(api_key=api_key, timeout=60)
+    response = client.responses.create(
+        model=os.getenv("WEBSITE_BRIEF_SEARCH_MODEL") or "gpt-5.6-luna",
+        tools=[{"type": "web_search", "user_location": {"type": "approximate", "country": "IN"}}],
+        tool_choice={"type": "web_search"},
+        input=(
+            "Find the public website and Google Business listing for this business. "
+            "Prefer the official site and pages that show name, city, phone, address, and services. "
+            f"Business: {query}"
+        ),
+    )
+    text = str(getattr(response, "output_text", "") or "").strip()
+    urls = []
+    for url in _citation_urls(response):
+        host = (urlparse(url).hostname or "").lower()
+        if not host or host in _SKIP_HOSTS or host.endswith(".wikipedia.org"):
+            continue
+        clean = url.split("?utm_source=openai")[0]
+        if clean not in urls:
+            urls.append(clean)
+        if len(urls) >= limit:
+            break
+    return text[:_MAX_TEXT], urls
+
+
+def public_search(query: str, limit: int = 8) -> tuple[str, list[str], bool]:
+    """Return snippets, urls, and whether the HTML search itself was blocked."""
+    blocked = False
+    snippets, urls = "", []
+    try:
+        response = httpx.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query},
+            timeout=12,
+            headers={"User-Agent": _UA},
+        )
+        blocked = search_blocked(response.text)
+        if not blocked:
+            snippets, urls = _search_hits(response.text, limit=limit)
+    except Exception as exc:
+        logger.info("html search failed", error=str(exc)[:300])
+        blocked = True
+    if urls:
+        return snippets, urls, False
+    try:
+        snippets, urls = openai_search(query, limit=limit)
+    except Exception as exc:
+        logger.info("web search failed", error=str(exc)[:300])
+    return snippets, urls, blocked and not urls
+
+
 def _search_hits(html: str, limit: int = _MAX_PAGES) -> tuple[str, list[str]]:
     page = _Page()
     try:
@@ -435,9 +633,10 @@ def _search_hits(html: str, limit: int = _MAX_PAGES) -> tuple[str, list[str]]:
     return snippets, urls
 
 
-async def _read_site(client: httpx.AsyncClient, url: str) -> tuple[list[dict[str, str]], str]:
+async def _read_site(client: httpx.AsyncClient, url: str) -> tuple[list[dict[str, str]], str, list[dict[str, str]]]:
     html = await _get(client, url)
     facts, text, more = facts_from_html(html, url)
+    images = images_from_html(html, url)
     chunks = [text]
     for extra in more[:1]:
         try:
@@ -447,7 +646,15 @@ async def _read_site(client: httpx.AsyncClient, url: str) -> tuple[list[dict[str
         extra_facts, extra_text, _ = facts_from_html(extra_html, extra)
         facts = _merge(facts, extra_facts)
         chunks.append(extra_text)
-    return facts, "\n".join(chunks)[:_MAX_TEXT]
+        images.extend(images_from_html(extra_html, extra))
+    unique = []
+    seen = set()
+    for item in images:
+        if item["url"] in seen:
+            continue
+        seen.add(item["url"])
+        unique.append(item)
+    return facts, "\n".join(chunks)[:_MAX_TEXT], unique[:8]
 
 
 _DIGIT_WORDS = {
@@ -616,12 +823,15 @@ async def extract_facts(payload: dict) -> dict:
     note = ""
     heuristic: list[dict[str, str]] = []
     source_text = ""
+    candidates: list[dict[str, str]] = []
+    images: list[dict[str, str]] = []
+    ambiguous = False
     timeout = httpx.Timeout(8.0, connect=5.0)
     async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, headers={"User-Agent": _UA}) as client:
         if source == "website":
             url = _http_url(str(payload.get("website") or ""))
             try:
-                heuristic, source_text = await _read_site(client, url)
+                heuristic, source_text, images = await _read_site(client, url)
             except Exception as exc:
                 logger.info("website facts fetch failed", error=str(exc)[:300])
                 note = "We couldn't open that website. Add the facts we should use."
@@ -631,25 +841,48 @@ async def extract_facts(payload: dict) -> dict:
                 raise ValueError("Add the name people see on Google.")
             if listing.startswith("http://") or listing.startswith("https://"):
                 try:
-                    heuristic, source_text = await _read_site(client, _http_url(listing))
+                    heuristic, source_text, images = await _read_site(client, _http_url(listing))
                 except Exception as exc:
                     logger.info("listing link fetch failed", error=str(exc)[:300])
                     note = "We couldn't open that page. Add the facts we should use."
             else:
                 try:
-                    found = await client.post("https://html.duckduckgo.com/html/", data={"q": listing})
-                    snippets, urls = _search_hits(found.text)
+                    snippets, urls, blocked = await asyncio.to_thread(public_search, listing, 6)
                     source_text = snippets
-                    for url in urls:
-                        if not _public_host(urlparse(url).hostname or ""):
-                            continue
-                        try:
-                            page_facts, page_text = await _read_site(client, url)
-                        except Exception:
-                            continue
-                        heuristic = _merge(heuristic, page_facts)
-                        source_text = f"{source_text}\n{page_text}"[:_MAX_TEXT]
-                        break
+                    candidates = listing_candidates(urls)
+                    ambiguous = underspecified_listing(listing) or listing_ambiguous(snippets, candidates)
+                    if ambiguous:
+                        note = "Need a city, specialty, or clinic to know which business this is."
+                    else:
+                        primary = ""
+                        for item in candidates:
+                            host = item.get("host") or ""
+                            if host and host not in _DIRECTORY_HOSTS:
+                                primary = host
+                                break
+                        if not primary and candidates:
+                            primary = candidates[0].get("host") or ""
+                        read_pages = 0
+                        for url in urls:
+                            host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+                            if primary and host != primary:
+                                continue
+                            if not _public_host(urlparse(url).hostname or ""):
+                                continue
+                            try:
+                                page_facts, page_text, page_images = await _read_site(client, url)
+                            except Exception:
+                                continue
+                            images.extend(page_images)
+                            heuristic = _merge(heuristic, page_facts)
+                            source_text = f"{source_text}\n{page_text}"[:_MAX_TEXT]
+                            read_pages += 1
+                            if read_pages >= _MAX_PAGES:
+                                break
+                    if blocked and not urls:
+                        note = "The public search was blocked, so the listing could not be read."
+                    elif not urls and not snippets:
+                        note = "No public listing pages were found for that name."
                 except Exception as exc:
                     logger.info("listing lookup failed", error=str(exc)[:300])
                     note = "We couldn't look up that name. Add the facts we should use."
@@ -659,13 +892,13 @@ async def extract_facts(payload: dict) -> dict:
                 raise ValueError("Tell us a little more first.")
             heuristic = _voice_facts(source_text)
 
-    modeled = await _facts_from_model(source_text)
+    modeled = [] if ambiguous else await _facts_from_model(source_text)
     modeled = [row for row in modeled if _keep_model_fact(row, source_text, source == "voice")]
     # For a spoken note the model reads the whole thing. Page facts stay first, and the model only adds what is missing.
-    facts = _merge(modeled, heuristic) if source == "voice" else _merge(heuristic, modeled)
+    facts = [] if ambiguous else (_merge(modeled, heuristic) if source == "voice" else _merge(heuristic, modeled))
     if not facts and not note:
         note = "We couldn't find clear facts there. Add what we should use."
-    body = {"facts": facts, "note": note}
+    body = {"facts": facts, "note": note, "candidates": candidates, "ambiguous": ambiguous, "images": images[:8]}
     if payload.get("include_page"):
         body["text"] = source_text
     return body

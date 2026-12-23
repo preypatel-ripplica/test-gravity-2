@@ -19,6 +19,7 @@ from backend.trackers.crudl import router as trackers_router
 from backend.trackers.edit_tracker import router as edit_tracker_router
 from backend.website.crudl import router as website_router
 from backend.website.reports import router as website_reports_router
+from backend.website_build.preview import router as website_preview_router
 
 from backend.tg.gbp_oauth import router as gbp_oauth_router
 from backend.tg.google_oauth import router as google_oauth_router
@@ -129,6 +130,7 @@ app.include_router(website_reports_router)
 
 # Beacon-native domains
 app.include_router(website_router)
+app.include_router(website_preview_router)
 app.include_router(trackers_router)
 app.include_router(edit_tracker_router)
 

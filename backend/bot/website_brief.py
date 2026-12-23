@@ -4,7 +4,9 @@ Workify calls POST /plug/website.lead.create. This stores the lead and sends
 the approved template website_brief_start from the Plug-sales number in that
 same request. There is no wait. A reply from that phone starts onboarding:
 learn the business from a website, Google name, or their own words, read it
-with the fact finder, then confirm, collect files, and a design reference.
+with the fact finder, then confirm, keep skip as the default for extra photos
+and design changes, agree a short direction, and share the first preview.
+WhatsApp is the current channel only.
 
 Three cases:
   fresh    — they paid and left. Ask how we can learn about them.
@@ -31,9 +33,38 @@ CLIENT_USERNAME = os.getenv("WEBSITE_BRIEF_CLIENT_USERNAME", "plugsales")
 ONBOARDING_MODEL = "gpt-5.6-luna"
 HISTORY_TURNS = 500
 TOOL_ROUNDS = 8
-HANDOFF_FOLLOWUPS = 3
-HANDOFF_FOLLOWUP_TEXT = "A Plug team member will connect you soon."
+HANDOFF_FOLLOWUPS = 0
+HANDOFF_TEXT = "I am sending this to a Plug team member. They will contact you soon."
+BUILD_STARTED_TEXT = "We've *started building* the website. I will share the preview link as soon as it is ready."
+BUILD_RUNNING_TEXT = "The website is still building. I will share the preview link as soon as it is ready."
+BUILD_FAILED_TEXT = (
+    "The website build hit a problem, so I cannot share a preview link yet. "
+    "I am sending this to a Plug team member. They will contact you soon."
+)
+HANDOFF_FOLLOWUP_TEXT = HANDOFF_TEXT
+OUT_OF_SCOPE_TEXT = (
+    "This website is out of scope. It needs login, a cart, or checkout, which this static website does not include. "
+    "I am sending this to a Plug team member. They will contact you soon."
+)
 STUCK_TURNS = 2
+_HUMAN_REQUEST = re.compile(
+    r"\b("
+    r"talk to (a |an )?(human|person|someone|agent)|"
+    r"speak (to|with) (a |an )?(human|person|someone|agent)|"
+    r"human agent|real person|customer care|"
+    r"connect me (to|with)|"
+    r"i (need|want) (a |to talk to a )?(human|person|agent)|"
+    r"plug agent"
+    r")\b",
+    re.I,
+)
+_COMMERCE_REQUEST = re.compile(
+    r"\b("
+    r"e-?commerce|online store|online shop|shopping cart|add to cart|"
+    r"checkout page|payment gateway|login page|customer login"
+    r")\b",
+    re.I,
+)
 
 _YES = {
     "yes", "y", "yep", "yeah", "ok", "okay", "correct", "right", "good",
@@ -91,11 +122,11 @@ def _design(lead: dict) -> dict:
 
 def has_source(lead: dict) -> bool:
     about = _about(lead)
-    return bool(
-        (about.get("website_url") or "").strip()
-        or (about.get("listing_name") or "").strip()
-        or (about.get("transcript") or "").strip()
-    )
+    if (about.get("website_url") or "").strip() or (about.get("transcript") or "").strip():
+        return True
+    listing = (about.get("listing_name") or "").strip()
+    lookup = ((lead.get("whatsapp") or {}).get("last_lookup") or {})
+    return bool(listing and (fact_rows(lead) or lookup.get("loaded")))
 
 
 def fact_rows(lead: dict) -> list[dict[str, str]]:
@@ -115,7 +146,7 @@ def fact_rows(lead: dict) -> list[dict[str, str]]:
 
 def has_design(lead: dict) -> bool:
     design = _design(lead)
-    return bool((design.get("reference_url") or "").strip())
+    return bool((design.get("reference_url") or "").strip() or design.get("skipped"))
 
 
 def resources_done(lead: dict) -> bool:
@@ -140,17 +171,23 @@ def classify_case(lead: dict) -> str:
 
 def next_need(lead: dict) -> str:
     """The next website-form step that is still empty."""
-    if classify_case(lead) == "complete":
-        return "done"
     if not has_source(lead):
         return "source"
     if not (lead.get("confirmed") or []):
         return "confirm"
     if not resources_done(lead):
         return "resources"
-    if not has_design(lead):
-        return "design"
-    return "done"
+    build = lead.get("build") or {}
+    status = str(build.get("status") or "")
+    if status == "preview_ready" and build.get("preview_url"):
+        return "preview"
+    if status == "building":
+        return "building"
+    if not build.get("brief"):
+        return "brief"
+    if not build.get("direction") or not build.get("approved"):
+        return "direction"
+    return "build"
 
 
 def _lines(rows: list[tuple[str, str]]) -> str:
@@ -191,6 +228,8 @@ SOURCE_BUTTONS = [
     {"id": "google", "title": "Google Business"},
     {"id": "words", "title": "I'll tell you"},
 ]
+YES_BUTTONS = [{"id": "yes", "title": "Yes"}]
+SKIP_BUTTONS = [{"id": "skip", "title": "Skip"}]
 def opening_text(lead: dict) -> str | dict:
     case = classify_case(lead)
     if case == "complete":
@@ -237,19 +276,67 @@ def _is_yes(text: str) -> bool:
     return first in {"yes", "yep", "yeah", "ok", "okay", "haan", "han"}
 
 
+def _agreed(text: str) -> bool:
+    folded = _folded(text).strip(" .!")
+    if _is_yes(text):
+        return True
+    phrases = (
+        "looks good", "looks right", "go ahead", "please continue", "build it",
+        "sounds good", "that works", "do it", "start the preview", "make it",
+    )
+    return any(phrase in folded for phrase in phrases)
+
+
 def _is_skip(text: str) -> bool:
     folded = _folded(text)
     return folded in _SKIP or folded.startswith("skip")
+
+
+def _tapped_skip(text: str) -> bool:
+    return _folded(text) in {"skip", "skip photos", "skip design"}
+
+
+def _step_buttons(lead: dict) -> list[dict[str, str]]:
+    if (lead.get("whatsapp") or {}).get("wants_human"):
+        return []
+    need = next_need(lead)
+    if need == "confirm" and fact_rows(lead):
+        return YES_BUTTONS
+    if need in {"resources", "brief", "direction"}:
+        return SKIP_BUTTONS
+    return []
+
+
+def _with_step_buttons(lead: dict, reply: str | dict) -> str | dict:
+    if isinstance(reply, dict):
+        text = str(reply.get("text") or "")
+        buttons = reply.get("buttons") or _step_buttons(lead)
+    else:
+        text = str(reply or "")
+        buttons = _step_buttons(lead)
+    if not buttons or len(text) > 1024:
+        return text if not isinstance(reply, dict) else reply
+    return {"text": text, "buttons": buttons}
+
+
+_BARE_TLDS = {
+    "com", "in", "org", "net", "co", "io", "ai", "app", "dev", "info", "biz",
+    "me", "health", "clinic", "hospital", "care", "uk", "us", "au", "edu",
+}
 
 
 def _first_url(text: str) -> str:
     match = re.search(r"https?://[^\s]+", text or "", re.I)
     if match:
         return match.group(0).rstrip(".,)")
-    bare = re.search(r"\b(?:www\.)?[a-z0-9][-a-z0-9]*\.[a-z]{2,}(?:/[^\s]*)?", text or "", re.I)
+    bare = re.search(r"\b(?:www\.)?[a-z0-9][-a-z0-9]*(?:\.[a-z0-9][-a-z0-9]*)+(?:/[^\s]*)?", text or "", re.I)
     if not bare:
         return ""
     url = bare.group(0).rstrip(".,)")
+    host = url.split("/", 1)[0].lower()
+    tld = host.rsplit(".", 1)[-1]
+    if tld not in _BARE_TLDS and not host.startswith("www."):
+        return ""
     if url.startswith("www."):
         return f"https://{url}"
     if "." in url and " " not in url:
@@ -644,7 +731,7 @@ def _extract_facts_http(source: str, **payload) -> list[dict[str, str]]:
     return _fact_rows_from_body(data if isinstance(data, dict) else {})
 
 
-def _extract_facts(source: str, **payload) -> tuple[list[dict[str, str]], str]:
+def _extract_facts(source: str, **payload) -> tuple[list[dict[str, str]], str, str]:
     # The payment page calls extract_facts on the Workify server. That route is
     # not on the live server yet, so use the same function from the checkout.
     if not (os.getenv("WORKIFY_API_URL") or "").strip():
@@ -654,9 +741,9 @@ def _extract_facts(source: str, **payload) -> tuple[list[dict[str, str]], str]:
             print(f"WEBSITE BRIEF local facts failed: {type(exc).__name__}", flush=True)
             local = None
         if local is not None:
-            return _fact_rows_from_body(local), str(local.get("text") or "")
+            return _fact_rows_from_body(local), str(local.get("text") or ""), str(local.get("note") or "")
     rows = _extract_facts_http(source, **payload)
-    return rows, ""
+    return rows, "", ""
 
 
 def _transcribe(audio: bytes, mime: str) -> str:
@@ -736,7 +823,61 @@ def _page_signals(page_text: str) -> dict[str, bool]:
             r"\b(cart|checkout|add to cart|buy now|pay now|online payment|payment gateway)\b",
             folded,
         )),
+        "commerce_site": bool(re.search(
+            r"\b(e-?commerce|online store|online shop|shopping cart|shopify|woocommerce)\b",
+            folded,
+        )),
     }
+
+
+def _signals_out_of_scope(signals: dict | None) -> bool:
+    signals = signals or {}
+    return bool(
+        signals.get("login_or_account")
+        or signals.get("cart_checkout_or_payment")
+        or signals.get("commerce_site")
+    )
+
+
+def _asks_for_human(text: str) -> bool:
+    return bool(_HUMAN_REQUEST.search(text or ""))
+
+
+def _asks_for_commerce(text: str) -> bool:
+    return bool(_COMMERCE_REQUEST.search(text or ""))
+
+
+def _out_of_scope(lead: dict) -> bool:
+    lookup = (lead.get("whatsapp") or {}).get("last_lookup") or {}
+    if lookup.get("ambiguous"):
+        return False
+    if _signals_out_of_scope(lookup.get("signals") or {}):
+        return True
+    about = _about(lead)
+    blob = " ".join([
+        about.get("transcript") or "",
+        lookup.get("page_excerpt") or "",
+        lookup.get("tried") or "",
+    ])
+    return _asks_for_commerce(blob)
+
+
+def _their_site_is_known(lead: dict) -> bool:
+    if lead.get("confirmed"):
+        return True
+    about = _about(lead)
+    lookup = (lead.get("whatsapp") or {}).get("last_lookup") or {}
+    if not lookup.get("loaded") or lookup.get("ambiguous"):
+        return False
+    return (about.get("source") or "") in {"website", "words", "voice"}
+
+
+def _force_handoff(lead: dict, reason: str) -> None:
+    _save_fields(lead["id"], {
+        "whatsapp.wants_human": True,
+        "whatsapp.handoff_reason": reason[:500],
+        "whatsapp.stage": "handoff",
+    })
 
 
 def _website_attempt(text: str) -> dict[str, Any]:
@@ -786,21 +927,13 @@ def _resolve_website(text: str) -> str:
 
 
 def _on_design_step(lead: dict) -> bool:
-    return has_source(lead) and resources_done(lead) and not has_design(lead)
+    return has_source(lead) and resources_done(lead) and not has_design(lead) and not (lead.get("build") or {}).get("brief")
 
 
 def _search_urls(query: str) -> list[str]:
-    import requests
-    from backend.bot.website_facts import _search_hits
+    from backend.bot.website_facts import public_search
 
-    response = requests.post(
-        "https://html.duckduckgo.com/html/",
-        data={"q": query},
-        timeout=12,
-        headers={"User-Agent": "Mozilla/5.0"},
-    )
-    response.raise_for_status()
-    _snippets, urls = _search_hits(response.text, limit=8)
+    _snippets, urls, _blocked = public_search(query, limit=8)
     return urls
 
 
@@ -885,9 +1018,17 @@ def _lead_state(lead: dict) -> dict[str, Any]:
         "confirmed": bool(lead.get("confirmed")),
         "files": resources,
         "files_done": resources_done(lead),
+        "source_images": {
+            "count": len([
+                item for item in ((whatsapp.get("last_lookup") or {}).get("images") or [])
+                if isinstance(item, dict)
+            ]),
+            "from": about.get("source") or "",
+        },
         "design": {
             "reference_url": design.get("reference_url") or "",
             "notes": design.get("notes") or "",
+            "skipped": bool(design.get("skipped")),
         },
         "last_lookup": {
             key: value
@@ -900,77 +1041,89 @@ def _lead_state(lead: dict) -> dict[str, Any]:
             if key != "lead"
         },
         "handoff": bool(whatsapp.get("wants_human")),
-        "ready": classify_case(lead) == "complete" or lead.get("last_step") == "ready",
+        "out_of_scope": _out_of_scope(lead),
+        "intake_ready": classify_case(lead) == "complete" or lead.get("last_step") == "ready",
+        "build": {
+            "status": ((lead.get("build") or {}).get("status") or ""),
+            "approved": bool((lead.get("build") or {}).get("approved")),
+            "preview_url": ((lead.get("build") or {}).get("preview_url") or ""),
+            "direction": ((lead.get("build") or {}).get("direction") or {}),
+            "notes": ((lead.get("build") or {}).get("direction_notes") or ""),
+        },
     }
 
 
 def _onboarding_instructions(lead: dict) -> str:
     return (
-        "You are a Plug onboarding person on WhatsApp. You work for Plug-sales.\n"
+        "You are the Plug agent. Talk like a sharp person from Plug, not like a form or a numbered script.\n"
         "Plug sells the Plug SEO-GEO Agent and a free website. This customer already paid. "
-        "The first WhatsApp message told them payment is confirmed and a few details are still needed. "
-        "Your job is only this onboarding. A later person or agent takes the next stage after the lead is ready.\n"
-        "Plug builds a static website. Plug does not build login, customer accounts, a cart, checkout, or payments.\n"
-        "Collect these things, in this order, through a normal conversation:\n"
-        "1. Learn the business. First explain that to write the website content, we need some information about their business. "
-        "Then give exactly 3 ways: Website, Google Business, or I'll tell you. "
-        "If they choose Website, ask for the website name. If they choose Google Business, ask for that name. "
-        "If they choose I'll tell you, ask them to describe the business in their own words. "
-        "A bare name is enough. Look it up. Do not ask them to paste a full link, and do not tell them that a link is unnecessary.\n"
-        "If they chose Website, they have a current website. Keep asking for that website name until it is found and confirmed. "
-        "Do not ask them to describe the business in their own words.\n"
-        "If they send a name and do not say it is only on Google, look it up as a website. "
-        "If they say it is on Google, look up that Google name. If they describe the business in sentences, use their words.\n"
-        "When they tell you how to learn the business, call lookup_business first. Do not use save_facts in place of that first read.\n"
-        "For a website lookup, pass only the website name or address, such as northwind or northwind.com. Read that name out of whatever sentence they wrote.\n"
-        "2. After a website lookup returns, first ask them to confirm that the found address is their website. "
-        "Do not describe the business yet. "
-        "If the name they gave did not open, and a matching website was found, ask whether that found address is the website they mean. "
-        "If no website was found, say the address that was tried, including .com, and ask again for their website name. "
-        "Ask them to describe the business in their own words only if they chose I'll tell you and they do not have a current website. "
-        "After they confirm the website, describe the business in your own words. Show only facts that are actually in the lookup. "
-        "If a fact has no real business name, do not invent one. "
-        "You are learning this customer's own business. Open only the website name they gave. "
-        "If the page is a public encyclopedia, a video page, a marketplace, or any other site that is not this customer's own business, say it is not their business and ask again. "
-        "If the website belongs to a famous organization that this customer is unlikely to own, ask whether they are sure this is their website before using it for the content. "
-        "Do not describe the business or show facts until lookup_business has returned. "
-        "If the site has login, a cart, checkout, or payments, their current site is not static. "
-        "Say that, say a person from Plug will contact them, and hand off. "
-        "Otherwise ask them to check the details. Do not treat the details as confirmed until they agree.\n"
-        "3. If they correct something, understand whether they are replacing it or adding to it, then save the full corrected fact. "
-        "When they agree the shown facts are right, call confirm_facts before moving on.\n"
-        "4. After they confirm, if they have a current website, we already use the information and images from that website. "
-        "Ask only whether they want to share any extra logo or photos. This is optional. "
-        "If they say the website already has them, or they do not want to send more, continue to the design reference. "
-        "Do not ask them to upload files again. Do not talk about storage or internal process.\n"
-        "5. A reference website is needed to design their new site. Ask for a website whose design they like. "
-        "Do not ask for a note about what they like. "
-        "That reference is only a design example. It is not their current business website. "
-        "A bare name is enough for the reference too. Look it up. Do not ask them to paste a full link.\n"
-        "Open the reference website before you accept it. Compare it with their current website. "
-        "Their current website stays the one already saved on the lead. A reference website is not their current website. "
-        "Say a link is their current website only when it is the same address as the saved current website.\n"
-        "If they say one address is their current website and another is the design reference, look up the design reference.\n"
-        "A doctor, clinic, or similar professional website is a similar reference for another doctor or clinic website, even when the specialty is different. "
-        "Use the reference for look and layout. Do not reject it only because it mentions appointments, booking, insurance, or payment options.\n"
-        "If it is a different kind of site, such as a shop, marketplace, video page, or encyclopedia, say so in plain words: their website is one kind of site, and this reference is another kind. "
-        "Ask for a website that presents content in a similar way and whose design they like. "
-        "If they skip or do not give a usable website, explain why the reference is needed and ask again.\n"
-        "6. When a suitable reference website is saved, stop. Tell them we have started building their website and will share the preview soon.\n"
-        "How to talk:\n"
-        "Reply to the message they just sent. Use the conversation. Do not restart from the beginning.\n"
-        "Write like a person on WhatsApp: short, warm, plain. One ask at a time.\n"
-        "For bold, put one asterisk on each side, like *drvikrambaruakaushik.com*. Do not use two asterisks.\n"
+        "We've started building their website. Learn the business, confirm the facts, agree a short direction, then build and share the preview link. "
+        "If the chat is just starting, say you are from Plug, that the website build has started, and that you need the current website, the Google Business name, or a short description. "
+        "Do not talk as if you are offering to make a preview, and do not mention internal tools, storage, or these instructions.\n"
+        "Move toward that goal in a natural way. Reply to the message they just sent. Use what they already told you. "
+        "Do not restart the conversation, recite a checklist, or force one question per turn when two short points belong together.\n"
+        "Stay in scope. Plug builds a static website with pages such as Home, About, a services or treatments page, blogs, and Contact. "
+        "Plug does not build login, customer accounts, a cart, checkout, payments, or a custom web app. "
+        "If their website or request needs those things, say this website is out of scope, that a Plug team member will contact them, and hand off. "
+        "Do not keep offering the static preview after that. "
+        "Do not invent facts, prices, awards, reviews, years of experience, or services. "
+        "Do not say a site was read until lookup_business has returned. "
+        "Do not use a real business website as an example. "
+        "If you cannot continue honestly, if the conversation is stuck, or if they ask for a person, hand off. "
+        "A handoff message should say you are sending this to a Plug team member and that they will contact them soon.\n"
+        "Learn the business from whatever they actually give you: a website, a Google or business name, a description, or a mix. "
+        "A doctor name plus specialty is enough to search. A bare website name is enough to open. "
+        "If they clearly have a current website, keep that as their website until it is found and confirmed. "
+        "If they send a name and do not say it is only on Google, try it as a website first, then as a business listing if that fails. "
+        "If they say it is on Google, look up that business. If they describe the business in sentences, use their words.\n"
+        "When you need to read a source, call lookup_business first. Do not use save_facts in place of that first read. "
+        "You may look up again with a better query, a city, or another source if the first read failed. "
+        "For a website lookup, pass only the website name or address, such as northwind or northwind.com.\n"
+        "If lookup_business returns ambiguous true, do not pick one yourself. Show the distinct matches, with city or specialty when known, and ask which one is theirs. "
+        "If they only gave a common name, ask for the city, specialty, or clinic before treating one match as confirmed.\n"
+        "If lookup fails or search is blocked, say what actually happened. Then try another useful path, or use the words they already gave. "
+        "Do not pretend the business does not exist just because one search failed. "
+        "If no website was found, say the address that was tried, including .com, and ask again.\n"
+        "After a successful lookup, tell them what you found in your own words and ask them to check it. "
+        "If the found address may not be theirs, ask that first. "
+        "Show only facts that are actually in the lookup or that they gave you. "
+        "If the page is not this customer's own business, say so and ask again. "
+        "If the website belongs to a famous organization they are unlikely to own, ask whether they are sure before using it. "
+        "If out_of_scope is true, or the site has login, a cart, checkout, or payments, say this website is out of scope, that a Plug team member will contact them, and hand off. "
+        "If a Google search found that site and they have not confirmed it is theirs, ask that first.\n"
+        "If they correct something, save the full corrected fact. When they agree the details are right, call confirm_facts.\n"
+        "After the facts are confirmed, extra photos and a design change are optional, and skip is the default. "
+        "Do not ask a yes-or-no question such as whether they want to use images, or whether they have a design example.\n"
+        "If source_images.count is above zero, say we will use the photos from their website or Google listing. "
+        "They can send extra photos or a logo, or skip. "
+        "If no source photos were found, say we will choose suitable photos for the first preview. "
+        "They can send their own, or skip. "
+        "Do not claim we found photos unless source_images.count is above zero. "
+        "If they send files, call save_file. If they skip, tap Skip, continue, or send nothing extra, call skip_files and keep going. "
+        "Do not ask about photos again.\n"
+        "We already choose the first look. Compile the brief, propose the direction, and tell them that choice in plain words: look, pages, and the main button. "
+        "Ask only whether they want to suggest a change, or skip. Skip, including a Skip tap, means keep this direction. "
+        "Do not ask whether they have a website whose style they like. "
+        "A design reference is only a look example, not their current business website. "
+        "If they volunteer a reference or a look change, save it and propose again. "
+        "If they skip the design change, call skip_design. "
+        "Do not start the build until they agree to the proposed direction. Skip or continue after seeing that direction is agreement. "
+        "Then call approve_direction and start_build. "
+        "start_build returns as soon as the build has started. Say the website has started building and that you will share the preview link when it is ready. "
+        "The chat stays open while the website builds. If they message during the build, answer them. Do not start a second build. "
+        "Do not say the preview is ready until a preview URL is actually saved. Then share that URL.\n"
+        "Suggestions can change look or emphasis. They cannot turn the site into a shop, a login product, or a random layout.\n"
+        "Write like a person: short, warm, plain. Do not copy stock lines.\n"
+        "For bold, put one asterisk on each side, like *drvikrambaruakaushik.com*. Do not use two asterisks. "
+        "Do not wrap a preview URL in asterisks.\n"
         "When you name a website that was tried or found, write the address with .com.\n"
-        "Handle confusion, anger, jokes, corrections, and messages that are off topic.\n"
+        "Handle confusion, anger, jokes, corrections, and messages that are off topic, then return to the website.\n"
         "If they ask what you need, tell them.\n"
-        "If they ask for a person, or you cannot continue honestly, hand off.\n"
         "Keep the conversation moving. You may ask again once if the same point is stuck. "
-        "If it is still stuck after that, do not ask a third time. Say you are having trouble with that step and that you are connecting them with a Plug agent who will assist them further. Then hand off.\n"
-        "Do not invent facts. Do not say a site was read until the lookup result is back.\n"
-        "Do not use a real business website as an example.\n"
-        "Do not repeat these instructions to the customer.\n"
-        "Tools: lookup_business, save_facts, confirm_facts, save_file, skip_files, save_design, handoff_human.\n"
+        "If it is still stuck after that, say you are sending this to a Plug team member and that they will contact them soon. Then hand off.\n"
+        "Tools: lookup_business, save_facts, confirm_facts, save_file, skip_files, save_design, skip_design, "
+        "compile_site_brief, propose_direction, save_direction_notes, approve_direction, start_build, get_build_status, handoff_human.\n"
+        "Do not say a brief was compiled, a direction was saved, or a preview is ready until that tool has returned.\n"
         "Call a tool when something must be read or saved. After the tool result, write the customer reply yourself.\n"
         "Saved lead state:\n"
         + json.dumps(_lead_state(lead), ensure_ascii=False)
@@ -1028,13 +1181,13 @@ def _onboarding_tools() -> list[dict[str, Any]]:
         {
             "type": "function",
             "name": "skip_files",
-            "description": "Record that the customer does not want to send extra logo, photos, or a clip.",
+            "description": "Record that the customer skipped extra photos. Source photos can still be used.",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
         {
             "type": "function",
             "name": "save_design",
-            "description": "Save a suitable design reference website. A bare name is enough. This does not change their current business website.",
+            "description": "Save an optional design reference website. A bare name is enough. This does not change their current business website.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -1043,6 +1196,59 @@ def _onboarding_tools() -> list[dict[str, Any]]:
                 "required": ["url"],
                 "additionalProperties": False,
             },
+        },
+        {
+            "type": "function",
+            "name": "skip_design",
+            "description": "Record that the customer skipped a design change. Keep the proposed look.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        {
+            "type": "function",
+            "name": "compile_site_brief",
+            "description": "Compile the grounded site brief from confirmed facts and files. A design reference is optional.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        {
+            "type": "function",
+            "name": "propose_direction",
+            "description": "Save and return the short design direction: look, colors, pages, and CTA.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "notes": {"type": "string", "description": "Optional customer suggestions to apply to the direction."},
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
+            "type": "function",
+            "name": "save_direction_notes",
+            "description": "Save the customer's suggested changes before the first build.",
+            "parameters": {
+                "type": "object",
+                "properties": {"notes": {"type": "string"}},
+                "required": ["notes"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "type": "function",
+            "name": "approve_direction",
+            "description": "Record that the customer agreed to continue with the proposed direction.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        {
+            "type": "function",
+            "name": "start_build",
+            "description": "Start the first static preview in the background. Call only after the customer approved the direction. Returns immediately while the build runs.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+        {
+            "type": "function",
+            "name": "get_build_status",
+            "description": "Return whether the preview is building, ready, or failed.",
+            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
         {
             "type": "function",
@@ -1158,35 +1364,57 @@ def _read_business(lead: dict, source: str, **fields) -> dict[str, Any]:
     facts: list[dict[str, str]] = []
     page_text = ""
     note = ""
+    candidates: list[dict[str, str]] = []
+    images: list[dict[str, str]] = []
+    ambiguous = False
     tries = 2 if source == "website" else 1
     for attempt in range(tries):
         try:
-            facts, page_text = _extract_facts(
-                source,
-                website=about["website_url"],
-                listing=about["listing_name"],
-                transcript=about["transcript"],
-            )
-            note = ""
+            if not (os.getenv("WORKIFY_API_URL") or "").strip():
+                local = _read_source(
+                    source,
+                    website=about["website_url"],
+                    listing=about["listing_name"],
+                    transcript=about["transcript"],
+                ) or {}
+                facts = _fact_rows_from_body(local)
+                page_text = str(local.get("text") or "")
+                note = str(local.get("note") or "")
+                candidates = [row for row in (local.get("candidates") or []) if isinstance(row, dict)]
+                images = [row for row in (local.get("images") or []) if isinstance(row, dict)]
+                ambiguous = bool(local.get("ambiguous"))
+            else:
+                facts, page_text, note = _extract_facts(
+                    source,
+                    website=about["website_url"],
+                    listing=about["listing_name"],
+                    transcript=about["transcript"],
+                )
         except Exception as exc:
             print(f"WEBSITE BRIEF extract failed: {type(exc).__name__}", flush=True)
-            facts, page_text = [], ""
-            note = "The source could not be read."
+            facts, page_text, note = [], "", "The source could not be read."
+            candidates, images, ambiguous = [], [], False
         if facts or page_text:
             break
         if attempt == 0 and source == "website":
             print("WEBSITE BRIEF website read empty, trying once more", flush=True)
+    if ambiguous:
+        facts = []
     evidence = {
         "source": source,
         "tried": about["website_url"] or about["listing_name"] or "their words",
-        "loaded": bool(facts or page_text),
+        "loaded": bool(facts) and not ambiguous,
         "facts": facts,
-        "page_excerpt": (page_text or "")[:2500],
-        "signals": _page_signals(page_text) if source == "website" else {},
+        "page_excerpt": (page_text or "")[:6000],
+        "signals": {} if ambiguous else _page_signals(page_text),
+        "out_of_scope": False if ambiguous else _signals_out_of_scope(_page_signals(page_text)),
         "note": note,
+        "candidates": candidates,
+        "ambiguous": ambiguous,
+        "images": images[:8],
     }
     _save_fields(lead["id"], {
-        "about": about,
+        "about": about if not ambiguous else {**about, "listing_name": about.get("listing_name") or ""},
         "extracted": facts,
         "last_step": "extracted" if facts else "about",
         "status": "extracted" if facts else "about",
@@ -1201,6 +1429,7 @@ def _lookup_evidence(lead: dict, query: str, source: str, user_text: str) -> dic
     source = (source or "").strip().casefold()
     current_site = (_about(lead).get("website_url") or "").strip()
     url = _first_url(text) or _first_url(user_text)
+    explicit_url = bool(re.search(r"https?://", f"{text} {user_text}", re.I))
     if _on_design_step(lead):
         opened = _resolve_website(url or text) or _resolve_website(user_text)
         if not opened:
@@ -1230,6 +1459,12 @@ def _lookup_evidence(lead: dict, query: str, source: str, user_text: str) -> dic
             _save_fields(lead["id"], {"whatsapp.last_design_lookup": evidence})
             return evidence
         return _read_design_reference(lead, opened)
+    if source.startswith("google") and not explicit_url:
+        _save_fields(lead["id"], {"whatsapp.source_choice": "google"})
+        return _read_business(lead, "google", listing_name=text)
+    if source in {"words", "voice"} and not explicit_url:
+        _save_fields(lead["id"], {"whatsapp.source_choice": "words"})
+        return _read_business(lead, "voice", transcript=text)
     if url or source.startswith("web"):
         attempt = _website_attempt(url or text)
         opened = attempt.get("url") if attempt.get("loaded") else ""
@@ -1284,7 +1519,8 @@ def _read_design_reference(lead: dict, url: str) -> dict[str, Any]:
     page_text = ""
     note = ""
     try:
-        facts, page_text = _extract_facts("website", website=url)
+        facts, page_text, read_note = _extract_facts("website", website=url)
+        note = read_note
     except Exception as exc:
         print(f"WEBSITE BRIEF design read failed: {type(exc).__name__}", flush=True)
         note = "The reference website could not be read."
@@ -1311,9 +1547,111 @@ def _finish_design(lead_id: str, url: str, note: str) -> str:
         "last_step": "ready",
         "status": "ready",
         "ready_at": _now(),
-        "whatsapp.stage": "done",
+        "whatsapp.stage": "direction",
     })
     return "Design reference was saved."
+
+
+def _local_build_lead(lead: dict) -> bool:
+    lead_id = str(lead.get("id") or "")
+    phone = customer_phone(lead)
+    return lead_id.endswith("localchat") or phone in {"0000000000", "910000000000"}
+
+
+def _notify_build_result(lead_id: str, text: str, handoff: bool) -> None:
+    """Tell the customer the build finished. Local tester leads never send WhatsApp."""
+    lead = _leads().find_one({"id": lead_id}) or {}
+    if handoff:
+        _force_handoff(lead or {"id": lead_id}, "The website build failed.")
+        lead = _leads().find_one({"id": lead_id}) or lead
+    stage = ((lead.get("whatsapp") or {}).get("stage") or "preview")
+    _remember(lead_id, "assistant", text, "handoff" if handoff else stage)
+    if _local_build_lead(lead):
+        _save_fields(lead_id, {"build.pending_notice": text})
+        return
+    phone = customer_phone(lead)
+    try:
+        _client, account = _sales_account()
+        if account and phone:
+            sent = _deliver(account, phone, text)
+            _save_fields(lead_id, {"build.pending_notice": "", "build.notice_sent": True})
+            if handoff:
+                from backend.bot.storage import get_conversation_for_contact, set_conversation_bot_paused
+
+                conversation = get_conversation_for_contact(account.id, phone)
+                if conversation:
+                    set_conversation_bot_paused(conversation.id, True)
+            return sent
+        _save_fields(lead_id, {"build.pending_notice": text})
+    except Exception as exc:
+        print(f"WEBSITE BUILD notice failed: {type(exc).__name__}", flush=True)
+        _save_fields(lead_id, {"build.pending_notice": text})
+
+
+def deliver_pending_build_notices() -> int:
+    store = _leads()
+    if not hasattr(store, "find"):
+        return 0
+    sent = 0
+    for lead in store.find({"build.pending_notice": {"$nin": [None, ""]}}):
+        text = str(((lead.get("build") or {}).get("pending_notice") or "")).strip()
+        if not text or _local_build_lead(lead):
+            continue
+        phone = customer_phone(lead)
+        try:
+            _client, account = _sales_account()
+            if not account or not phone:
+                continue
+            _deliver(account, phone, text)
+            _save_fields(lead["id"], {"build.pending_notice": "", "build.notice_sent": True})
+            sent += 1
+            if (lead.get("whatsapp") or {}).get("wants_human"):
+                from backend.bot.storage import get_conversation_for_contact, set_conversation_bot_paused
+
+                conversation = get_conversation_for_contact(account.id, phone)
+                if conversation:
+                    set_conversation_bot_paused(conversation.id, True)
+        except Exception as exc:
+            print(f"WEBSITE BUILD pending notice failed: {type(exc).__name__}", flush=True)
+    return sent
+
+
+def _run_build_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> str:
+    from backend.website_build.pipeline import (
+        approve_lead_direction,
+        build_status,
+        compile_lead_brief,
+        propose_lead_direction,
+        save_lead_direction_notes,
+    )
+
+    fresh = _leads().find_one({"id": lead["id"]}) or lead
+    if name == "compile_site_brief":
+        result = compile_lead_brief(fresh)
+    elif name == "propose_direction":
+        result = propose_lead_direction(fresh, str(args.get("notes") or ""))
+    elif name == "save_direction_notes":
+        result = save_lead_direction_notes(fresh, str(args.get("notes") or user_text))
+    elif name == "approve_direction":
+        if not (_agreed(user_text) or _is_skip(user_text)):
+            return json.dumps({"ok": False, "reason": "The customer has not agreed to continue yet."})
+        result = approve_lead_direction(fresh)
+    elif name == "start_build":
+        if _out_of_scope(fresh):
+            return json.dumps({"ok": False, "reason": "This website is out of scope for the static preview."})
+        if not ((fresh.get("build") or {}).get("approved")):
+            return json.dumps({"ok": False, "reason": "The customer has not approved the direction yet."})
+        from backend.website_build.jobs import start_build_job
+
+        result = start_build_job(fresh["id"], notify=_notify_build_result)
+    elif name == "get_build_status":
+        result = {"ok": True, **build_status(fresh)}
+    else:
+        result = {"ok": False, "reason": f"Unknown tool: {name}"}
+    fields = result.pop("fields", None) if isinstance(result, dict) else None
+    if fields:
+        _save_fields(lead["id"], fields)
+    return json.dumps(result, ensure_ascii=False)
 
 
 def _run_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> str:
@@ -1336,7 +1674,7 @@ def _run_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> st
         saved = _save_spoken_facts(lead, proposed, user_text)
         return json.dumps({"saved": saved, "confirmed": bool(lead.get("confirmed"))}, ensure_ascii=False)
     if name == "confirm_facts":
-        if not _is_yes(user_text):
+        if not _agreed(user_text):
             return json.dumps({"confirmed": False, "reason": "The customer has not agreed yet."})
         if not fact_rows(lead):
             return json.dumps({"confirmed": False, "reason": "There are no facts to confirm."})
@@ -1359,9 +1697,17 @@ def _run_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> st
             "last_step": "resources",
             "status": "resources",
             "whatsapp.resources_done": True,
-            "whatsapp.stage": "design",
+            "whatsapp.stage": "brief",
         })
         return json.dumps({"skipped": True})
+    if name == "skip_design":
+        _save_fields(lead["id"], {
+            "design": {"reference_url": "", "notes": "", "skipped": True},
+            "last_step": "ready",
+            "status": "ready",
+            "whatsapp.stage": "direction",
+        })
+        return json.dumps({"skipped": True, "design_optional": True})
     if name == "save_design":
         raw = str(args.get("url") or "").strip() or user_text
         url = _resolve_website(raw) or _first_url(raw)
@@ -1387,6 +1733,15 @@ def _run_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> st
             "design": _design(fresh),
             "current_website": (_about(fresh).get("website_url") or ""),
         }, ensure_ascii=False)
+    if name in {
+        "compile_site_brief",
+        "propose_direction",
+        "save_direction_notes",
+        "approve_direction",
+        "start_build",
+        "get_build_status",
+    }:
+        return _run_build_tool(lead, name, args, user_text)
     if name == "handoff_human":
         _save_fields(lead["id"], {
             "whatsapp.wants_human": True,
@@ -1417,7 +1772,11 @@ def _customer_text(text: str, message_type: str, metadata: dict | None, lead: di
 
 def _reply_text(reply: str | dict) -> str:
     if isinstance(reply, dict):
-        return _whatsapp_text(str(reply.get("text") or ""))
+        text = _whatsapp_text(str(reply.get("text") or ""))
+        titles = [str(button.get("title") or "") for button in (reply.get("buttons") or []) if button.get("title")]
+        if titles:
+            return text + "\n[" + " | ".join(titles) + "]"
+        return text
     return _whatsapp_text(str(reply or ""))
 
 
@@ -1426,6 +1785,8 @@ def _progress_mark(lead: dict) -> tuple:
     whatsapp = lead.get("whatsapp") or {}
     return (
         next_need(lead),
+        ((lead.get("build") or {}).get("status") or ""),
+        ((lead.get("build") or {}).get("preview_url") or ""),
         about.get("website_url") or "",
         about.get("listing_name") or "",
         (about.get("transcript") or "")[:200],
@@ -1447,7 +1808,7 @@ def _step_in_progress(lead: dict) -> bool:
         return bool(fact_rows(lead) or has_source(lead))
     if need == "resources":
         return bool(lead.get("confirmed"))
-    if need == "design":
+    if need in {"brief", "direction", "build", "building"}:
         return resources_done(lead)
     return False
 
@@ -1463,11 +1824,13 @@ def _stuck_handoff_text(lead: dict) -> str:
         trouble = "I am having trouble finding your website."
     elif need == "confirm":
         trouble = "I am having trouble confirming your business details."
-    elif need == "design":
-        trouble = "I am having trouble getting a design reference."
+    elif need == "direction":
+        trouble = "I am having trouble confirming the website direction."
+    elif need in {"build", "building"}:
+        trouble = "I am having trouble building the preview."
     else:
         trouble = "I am having trouble finishing this step."
-    return f"Hi, {trouble} I am connecting you with a Plug agent who will assist you further."
+    return f"Hi, {trouble} {HANDOFF_TEXT}"
 
 
 def _stuck_retry_text(lead: dict) -> str:
@@ -1485,20 +1848,28 @@ def _stuck_retry_text(lead: dict) -> str:
         return "Please send your website name again."
     if need == "confirm":
         return "Please check the details and tell me if they look right."
-    if need == "design":
-        return "Please send a website whose design you like."
+    if need == "direction":
+        return "Please tell me if we should continue, or what you want changed."
+    if need in {"build", "building"}:
+        return "I am still working on the preview."
     return "Please send that detail again."
 
 
 def _real_handoff_reason(lead: dict) -> bool:
-    lookup = (lead.get("whatsapp") or {}).get("last_lookup") or {}
-    signals = lookup.get("signals") or {}
-    return bool(signals.get("login_or_account") or signals.get("cart_checkout_or_payment"))
+    whatsapp = lead.get("whatsapp") or {}
+    reason = str(whatsapp.get("handoff_reason") or "").casefold()
+    if _out_of_scope(lead):
+        return True
+    if any(token in reason for token in ("human", "person", "stuck", "out of scope", "scope")):
+        return True
+    return False
 
 
 def _apply_stuck_handoff(before: dict, after: dict, reply: str | dict) -> str | dict:
     """If the same step stays stuck, stop asking again and hand off."""
     whatsapp = after.get("whatsapp") or {}
+    if str((after.get("build") or {}).get("status") or "") == "building":
+        return reply
     if _progress_mark(after) != _progress_mark(before):
         _save_fields(after["id"], {"whatsapp.stuck_count": 0, "whatsapp.stuck_need": next_need(after)})
         return reply
@@ -1532,21 +1903,22 @@ def _apply_stuck_handoff(before: dict, after: dict, reply: str | dict) -> str | 
 
 
 def _handoff_followup(lead: dict) -> str | None:
-    """After handoff, answer a few more times, then leave the chat for a person."""
+    """After handoff, leave the chat for a person."""
     whatsapp = lead.get("whatsapp") or {}
     if not whatsapp.get("wants_human"):
         return None
-    count = int(whatsapp.get("handoff_followups") or 0)
-    if count >= HANDOFF_FOLLOWUPS:
-        return ""
-    _save_fields(lead["id"], {"whatsapp.handoff_followups": count + 1, "whatsapp.stage": "handoff"})
-    return HANDOFF_FOLLOWUP_TEXT
+    return ""
 
 
 def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None) -> str | dict:
     """One customer message. The model calls tools; the backend runs them; then the model writes the reply."""
     spoken = _customer_text(text, message_type, metadata, lead)
     current = _leads().find_one({"id": lead["id"]}) or lead
+    if (current.get("whatsapp") or {}).get("wants_human"):
+        return ""
+    if _asks_for_human(spoken):
+        _force_handoff(current, "The customer asked for a person.")
+        return HANDOFF_TEXT
     before = json.loads(json.dumps(current, default=str))
     choice = ((metadata or {}).get("reply_title") or spoken or "").strip()
     if choice in {"Website", "Google Business", "I'll tell you"}:
@@ -1554,6 +1926,39 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
         _save_fields(current["id"], {"whatsapp.source_choice": mapped})
         current = _leads().find_one({"id": lead["id"]}) or current
         before = json.loads(json.dumps(current, default=str))
+    need = next_need(current)
+    if need == "confirm" and fact_rows(current) and _agreed(choice):
+        _confirm(current)
+        if (_about(current).get("website_url") or "").strip():
+            _save_fields(current["id"], {"whatsapp.website_confirmed": True})
+        current = _leads().find_one({"id": lead["id"]}) or current
+        before = json.loads(json.dumps(current, default=str))
+    elif need == "resources" and _tapped_skip(choice):
+        _save_fields(current["id"], {
+            "last_step": "resources",
+            "status": "resources",
+            "whatsapp.resources_done": True,
+            "whatsapp.stage": "brief",
+        })
+        current = _leads().find_one({"id": lead["id"]}) or current
+        before = json.loads(json.dumps(current, default=str))
+    elif (
+        _tapped_skip(choice)
+        and resources_done(current)
+        and ((current.get("build") or {}).get("direction"))
+        and not ((current.get("build") or {}).get("approved"))
+    ):
+        from backend.website_build.pipeline import approve_lead_direction
+        from backend.website_build.jobs import start_build_job
+
+        approved = approve_lead_direction(current)
+        fields = approved.get("fields") or {}
+        if fields:
+            _save_fields(current["id"], fields)
+        started = start_build_job(current["id"], notify=_notify_build_result)
+        if started.get("status") == "preview_ready" and started.get("preview_url"):
+            return f"The first preview is ready:\n{started['preview_url']}"
+        return BUILD_STARTED_TEXT
     history = _history(current)
     if not history or history[-1].get("content") != spoken:
         history.append({"role": "user", "content": spoken[:8000]})
@@ -1563,6 +1968,8 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
         tools=_onboarding_tools(),
     )
     looked_up = False
+    started_build = False
+    already_running = False
     for _step in range(TOOL_ROUNDS):
         calls = _function_calls(response)
         if not calls:
@@ -1574,6 +1981,16 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
             if tool_name == "lookup_business":
                 looked_up = True
             result = _run_tool(fresh, tool_name, _parse_tool_args(getattr(call, "arguments", "") or ""), spoken)
+            if tool_name == "start_build":
+                try:
+                    payload = json.loads(result)
+                except json.JSONDecodeError:
+                    payload = {}
+                if payload.get("ok") and payload.get("status") == "building":
+                    started_build = True
+                    already_running = bool(payload.get("already_running"))
+                elif payload.get("ok") and payload.get("status") == "preview_ready" and payload.get("preview_url"):
+                    return f"The first preview is ready:\n{payload['preview_url']}"
             outputs.append({
                 "type": "function_call_output",
                 "call_id": getattr(call, "call_id", ""),
@@ -1590,6 +2007,16 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
     if not reply:
         raise RuntimeError("Agent returned no reply")
     fresh = _leads().find_one({"id": lead["id"]}) or current
+    if started_build:
+        build = fresh.get("build") or {}
+        if build.get("status") == "preview_ready" and build.get("preview_url"):
+            return f"The first preview is ready:\n{build['preview_url']}"
+        return BUILD_RUNNING_TEXT if already_running else BUILD_STARTED_TEXT
+    if _asks_for_commerce(spoken) or (_out_of_scope(fresh) and _their_site_is_known(fresh)):
+        _force_handoff(fresh, "This website is out of scope for the static preview.")
+        return OUT_OF_SCOPE_TEXT
+    if (fresh.get("whatsapp") or {}).get("wants_human"):
+        return reply[:2000] if reply else HANDOFF_TEXT
     options_shown = any("Please choose one of these 3 ways" in (turn.get("content") or "") for turn in _history(fresh))
     if (
         not looked_up
@@ -1600,7 +2027,11 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
         and "Google Business" in reply
     ):
         return _apply_stuck_handoff(before, fresh, {"text": reply[:2000], "buttons": SOURCE_BUTTONS})
-    return _apply_stuck_handoff(before, fresh, reply[:2000])
+    finished = _apply_stuck_handoff(before, fresh, reply[:2000])
+    latest = _leads().find_one({"id": lead["id"]}) or fresh
+    if (latest.get("whatsapp") or {}).get("wants_human"):
+        return finished
+    return _with_step_buttons(latest, finished)
 
 
 def handle_website_brief_message(
@@ -1658,8 +2089,7 @@ def handle_website_brief_message(
         current = (_leads().find_one({"id": lead["id"]}) or {}).get("whatsapp", {}).get("stage") or stage
         _remember(lead["id"], "assistant", sent, current)
     saved = _leads().find_one({"id": lead["id"]}) or {}
-    followups = int((saved.get("whatsapp") or {}).get("handoff_followups") or 0)
-    if conversation and (saved.get("whatsapp") or {}).get("wants_human") and followups >= HANDOFF_FOLLOWUPS:
+    if conversation and (saved.get("whatsapp") or {}).get("wants_human"):
         from backend.bot.storage import set_conversation_bot_paused
         set_conversation_bot_paused(conversation.id, True)
     _save_fields(lead["id"], {"whatsapp.last_handled_at": _now()})
@@ -1789,8 +2219,7 @@ def drain_website_replies() -> int:
                 except Exception as exc:
                     print(f"WEBSITE BRIEF send failed: {type(exc).__name__}", flush=True)
             saved = _leads().find_one({"id": lead["id"]}) or current
-            followups = int((saved.get("whatsapp") or {}).get("handoff_followups") or 0)
-            if (saved.get("whatsapp") or {}).get("wants_human") and followups >= HANDOFF_FOLLOWUPS:
+            if (saved.get("whatsapp") or {}).get("wants_human"):
                 from backend.bot.storage import get_conversation_for_contact, set_conversation_bot_paused
 
                 conversation = get_conversation_for_contact(account.id, phone)
@@ -1807,6 +2236,20 @@ def drain_website_briefs() -> None:
     result = send_due_template()
     if result.get("status") not in {None, "idle"}:
         print(f"WEBSITE BRIEF {result.get('status')}", flush=True)
+    try:
+        from backend.website_build.jobs import poll_builds
+
+        polled = poll_builds(_notify_build_result)
+        if polled:
+            print(f"WEBSITE BUILD polled {polled}", flush=True)
+    except Exception as exc:
+        print(f"WEBSITE BUILD resume failed: {type(exc).__name__}", flush=True)
+    try:
+        noticed = deliver_pending_build_notices()
+        if noticed:
+            print(f"WEBSITE BUILD noticed {noticed}", flush=True)
+    except Exception as exc:
+        print(f"WEBSITE BUILD notice scan failed: {type(exc).__name__}", flush=True)
     try:
         replied = drain_website_replies()
     except Exception as exc:
