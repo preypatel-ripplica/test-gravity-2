@@ -498,13 +498,23 @@ def send_whatsapp_template_message(
     language: str,
     body_params: list[str] | None = None,
     access_token: str | None = None,
+    button_url_param: str | None = None,
+    button_index: int = 0,
 ) -> dict[str, Any]:
-    """Send an approved template. body_params fill the BODY {{1}},{{2}}… in order."""
+    """Send an approved template. body_params fill the BODY {{1}},{{2}}… in order.
+    button_url_param fills a dynamic URL button suffix, such as {{1}}."""
     components: list[dict[str, Any]] = []
     if body_params:
         components.append({
             "type": "body",
             "parameters": [{"type": "text", "text": str(p)} for p in body_params],
+        })
+    if button_url_param:
+        components.append({
+            "type": "button",
+            "sub_type": "url",
+            "index": str(button_index),
+            "parameters": [{"type": "text", "text": str(button_url_param)}],
         })
 
     template: dict[str, Any] = {
