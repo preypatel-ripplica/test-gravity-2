@@ -38,6 +38,11 @@ from backend.bot.website_leads import (
     create_website_lead,
     require_workify_bearer,
 )
+from backend.bot.whatsapp_template_api import (
+    WhatsAppTemplateSendIn,
+    require_template_api_bearer,
+    send_plug_sales_template,
+)
 from backend.tg.plug.instagram_analytics import (
     MAX_ANALYTICS_DAYS,
     clamp_analytics_window,
@@ -510,6 +515,16 @@ def website_lead_create(
     else:
         code = 201
     return JSONResponse(status_code=code, content=result)
+
+
+@router.post("/whatsapp.template.send")
+def whatsapp_template_send(
+    body: WhatsAppTemplateSendIn,
+    _: None = Depends(require_template_api_bearer),
+):
+    """Other backends post a template name, mobile number, and fill params.
+    The approved template is sent from the Plug-sales WhatsApp account."""
+    return send_plug_sales_template(body)
 
 
 @router.post("/todos.reorder")
