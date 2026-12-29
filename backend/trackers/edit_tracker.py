@@ -18,7 +18,7 @@ from backend.main.access_guards import (
 from backend.main.auth import current_user
 from backend.main.db import access_col, projects_col, weekly_trackers_col
 from backend.main.models import ProjectStatus
-from backend.trackers.crudl import LINK_SHARED_STAGES, STAGES, _ensure_week, _now_iso
+from backend.trackers.crudl import LINK_SHARED_STAGES, STAGES, _ensure_week, _has_video_file, _now_iso
 from backend.trackers.editors import (
     EDITOR_FIELD_ID,
     EDITOR_FIELD_LABEL,
@@ -98,8 +98,7 @@ def _is_video(card: dict) -> bool:
     return str(card.get("type") or "") in VIDEO_TYPES
 
 
-# Editor board keeps work through video_edited. shared_with_doctor and later drop off.
-_EDIT_BOARD_LAST_STAGE = "video_edited"
+_VIDEO_EDITED_STAGE = "video_edited"
 
 
 def _week_is_late(year: int, month: int, week: int, today: date, project: dict | None = None) -> bool:
@@ -120,8 +119,11 @@ def _open_video(card: dict, project: dict | None = None) -> bool:
     if is_did_not_track(card.get("marking")):
         return False
     stage = str(card.get("stage") or "planned").strip() or "planned"
-    if stage in LINK_SHARED_STAGES:
+    if stage in LINK_SHARED_STAGES or _has_video_file(card):
         return False
+    if stage == _VIDEO_EDITED_STAGE:
+        # The tracker checkmark requires a saved video URL, even if the stage is selected.
+        return True
     if project:
         from backend.tg.plans import card_is_complete
 
@@ -129,10 +131,10 @@ def _open_video(card: dict, project: dict | None = None) -> bool:
             return False
     card_type = str(card.get("type") or "")
     order = STAGES.get(card_type) or []
-    if _EDIT_BOARD_LAST_STAGE not in order:
+    if _VIDEO_EDITED_STAGE not in order:
         return True
     try:
-        return order.index(stage) <= order.index(_EDIT_BOARD_LAST_STAGE)
+        return order.index(stage) < order.index(_VIDEO_EDITED_STAGE)
     except ValueError:
         # Creator confirm ids are not in the doctor list. Index 0 looked like planned.
         return False

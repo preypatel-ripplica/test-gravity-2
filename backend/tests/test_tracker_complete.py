@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from backend.trackers.crudl import _card_is_complete
 from backend.trackers.edit_tracker import _open_video, _week_is_late
 from backend.tg.routes.tracker_sheet import _weekly_rows_from_doc
@@ -17,18 +19,41 @@ def test_creator_link_shared_is_complete_without_bound_stages():
     assert not _card_is_complete({"type": "long_video", "stage": "planned"})
 
 
-def test_edit_board_drops_link_shared_creator_cards():
-    assert _open_video({"type": "long_video", "stage": "link_shared_with_client"}) is False
-    assert _open_video({"type": "long_video", "stage": "posted"}) is False
-    assert _open_video({"type": "long_video", "stage": "video_edited"}) is True
-    assert _open_video({"type": "long_video", "stage": "planned"}) is True
+@pytest.mark.parametrize("card_type", ["long_video", "short"])
+@pytest.mark.parametrize(
+    ("stage", "visible"),
+    [
+        ("planned", True),
+        ("script_generated", True),
+        ("audio_generated", True),
+        ("video_edited", True),
+        ("shared_with_doctor", False),
+        ("yt_metadata_generated", False),
+        ("posted", False),
+        ("link_shared_with_doctor", False),
+        ("link_shared_with_client", False),
+    ],
+)
+def test_edit_board_only_shows_pending_edits(card_type, stage, visible):
+    assert _open_video({"type": card_type, "stage": stage}) is visible
+
+
+@pytest.mark.parametrize("card_type", ["long_video", "short"])
+@pytest.mark.parametrize("stage", ["audio_generated", "video_edited"])
+def test_edit_board_hides_cards_with_a_saved_video(card_type, stage):
+    card = {"type": card_type, "stage": stage, "assets": {"video_url": "   "}}
+    assert _open_video(card) is True
+    card["assets"]["video_url"] = "https://drive.google.com/file/d/example/view"
+    assert _open_video(card) is False
 
 
 def test_monthly_complete_drops_from_edit_board():
     project = {"plan": "creator_monthly"}
-    assert _open_video({"type": "short", "stage": "video_edited"}, project) is False
+    card = {"type": "short", "stage": "video_edited"}
+    assert _open_video(card, project) is True
+    card["assets"] = {"video_url": "https://drive.google.com/file/d/example/view"}
+    assert _open_video(card, project) is False
     assert _open_video({"type": "short", "stage": "planned"}, project) is True
-    assert _open_video({"type": "short", "stage": "video_edited"}) is True
 
 
 def test_monthly_all_trackers_link_uses_cycle_not_calendar_month():
