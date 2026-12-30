@@ -6,6 +6,7 @@ import base64
 import json
 import mimetypes
 import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -130,6 +131,36 @@ def _site_files(site_dir: Path) -> list[Path]:
     return files
 
 
+def pages_preview_url(project: str, project_info: dict | None = None) -> str:
+    """Use the hostname Cloudflare actually assigned, not the project name."""
+    info = project_info or {}
+    host = str(info.get("subdomain") or "").strip().casefold()
+    host = host.removeprefix("https://").removeprefix("http://").split("/", 1)[0].strip(".")
+    if host.endswith(".pages.dev") and host != "pages.dev":
+        return f"https://{host}/"
+    slug = re.sub(r"[^a-z0-9-]+", "-", (project or "").casefold()).strip("-")
+    if not slug:
+        raise PublishError("Cloudflare did not return a Pages address.")
+    return f"https://{slug}.pages.dev/"
+
+
+def confirm_preview_opens(url: str) -> None:
+    last = "The preview link did not open."
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; PlugPreviewCheck/1.0)"}
+    for attempt in range(4):
+        try:
+            response = httpx.get(url, headers=headers, timeout=20, follow_redirects=True)
+        except httpx.HTTPError as exc:
+            last = str(exc)
+            time.sleep(2 + attempt)
+            continue
+        if response.status_code == 200 and b"<html" in response.content[:4000].lower():
+            return
+        last = f"HTTP {response.status_code}"
+        time.sleep(2 + attempt)
+    raise PublishError(f"The preview link did not open: {last}")
+
+
 def deploy_pages(site_dir: Path, project: str) -> dict[str, Any]:
     if not (site_dir / "index.html").is_file():
         raise PublishError("Cannot deploy: index.html is missing.")
@@ -185,7 +216,9 @@ def deploy_pages(site_dir: Path, project: str) -> dict[str, Any]:
         },
     )
     result = (deployed.json() or {}).get("result") or {}
-    preview = f"https://{project}.pages.dev/"
+    project_info = (_cf("GET", f"/accounts/{account}/pages/projects/{project}", token=token).json() or {}).get("result") or {}
+    preview = pages_preview_url(project, project_info)
+    confirm_preview_opens(preview)
     deployment = str(result.get("url") or "").rstrip("/")
     if deployment:
         deployment = deployment + "/"

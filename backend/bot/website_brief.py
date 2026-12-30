@@ -4,8 +4,8 @@ Workify calls POST /plug/website.lead.create. This stores the lead and sends
 the approved template website_brief_start from the Plug-sales number in that
 same request. There is no wait. A reply from that phone starts onboarding:
 learn the business from a website, Google name, or their own words, read it
-with the fact finder, then confirm, keep skip as the default for extra photos
-and design changes, agree a short direction, and share the first preview.
+with the fact finder, then confirm, start the build, apply at most one round of
+customer changes, and share the preview.
 WhatsApp is the current channel only.
 
 Three cases:
@@ -37,6 +37,15 @@ HANDOFF_FOLLOWUPS = 0
 HANDOFF_TEXT = "I am sending this to a Plug team member. They will contact you soon."
 BUILD_STARTED_TEXT = "We've *started building* the website. I will share the preview link as soon as it is ready."
 BUILD_RUNNING_TEXT = "The website is still building. I will share the preview link as soon as it is ready."
+CHANGE_NOTED_TEXT = "Okay, we will make this change. I will share the preview link once it is ready."
+CHANGES_CLOSED_TEXT = (
+    "The preview already includes the changes you asked for. "
+    "I am sending this to a Plug team member for any further changes. They will contact you soon."
+)
+_ACK_WORDS = {
+    "ok", "okay", "k", "yes", "yep", "yeah", "sure", "fine", "thanks", "thank", "you", "great", "good",
+    "perfect", "nice", "cool", "done", "noted", "👍", "🙏", "haan", "han", "ji", "theek", "hai", "waiting", "wait",
+}
 BUILD_FAILED_TEXT = (
     "The website build hit a problem, so I cannot share a preview link yet. "
     "I am sending this to a Plug team member. They will contact you soon."
@@ -175,18 +184,12 @@ def next_need(lead: dict) -> str:
         return "source"
     if not (lead.get("confirmed") or []):
         return "confirm"
-    if not resources_done(lead):
-        return "resources"
     build = lead.get("build") or {}
     status = str(build.get("status") or "")
     if status == "preview_ready" and build.get("preview_url"):
         return "preview"
     if status == "building":
         return "building"
-    if not build.get("brief"):
-        return "brief"
-    if not build.get("direction") or not build.get("approved"):
-        return "direction"
     return "build"
 
 
@@ -249,18 +252,13 @@ def opening_text(lead: dict) -> str | dict:
         ask = "Could you please check this?\nReply yes if it looks right, or tell me what to change."
         if not known:
             ask = "I'll read what you shared and show it to you."
-    elif need == "resources":
-        ask = (
-            "For the website, a few pictures help it look like your business.\n"
-            "• *Logo*\n"
-            "• *Photos* of the place or the work\n"
-            "• A *short clip*, if you have one\n"
-            "Please send them here. If you don't have any, just reply *skip*."
-        )
-    elif need == "design":
-        ask = "If you like the look of another website, please share that link.\nA short note on what you like helps too."
+    elif need in {"build", "building"}:
+        ask = "We have started building your website. I will share the preview link as soon as it is ready."
+    elif need == "preview":
+        url = str((lead.get("build") or {}).get("preview_url") or "")
+        ask = preview_ready_text(lead, url) if url else "Your website preview is ready."
     else:
-        ask = "We've started your website.\nWe'll message you when the design is ready."
+        ask = "We've started your website.\nWe'll message you when the preview is ready."
     return f"{head}\n{ask}"
 
 
@@ -274,6 +272,77 @@ def _is_yes(text: str) -> bool:
         return True
     first = folded.split(" ", 1)[0]
     return first in {"yes", "yep", "yeah", "ok", "okay", "haan", "han"}
+
+
+def _greeting_name(lead: dict) -> str:
+    raw = str(((lead.get("contact") or {}).get("name") or "")).strip()
+    if not raw:
+        for row in fact_rows(lead):
+            if row["label"].casefold() in {"name", "doctor", "doctor name"}:
+                raw = row["value"]
+                break
+    raw = raw.split(",")[0].strip()
+    parts = [part for part in raw.replace(".", " ").split() if part]
+    if not parts:
+        return ""
+    if parts[0].casefold() in {"dr", "doctor"}:
+        given = parts[1].title() if len(parts) > 1 else ""
+        return f"Dr {given}".strip()
+    return parts[0].title()
+
+
+def _healthcare_lead(lead: dict) -> bool:
+    blob = " ".join(
+        [
+            str((_about(lead).get("listing_name") or "")),
+            str((_about(lead).get("website_url") or "")),
+            str(((lead.get("contact") or {}).get("name") or "")),
+            " ".join(row["value"] for row in fact_rows(lead)),
+        ]
+    ).casefold()
+    return any(token in blob for token in ("clinic", "doctor", "dr ", "hospital", "dental", "mbbs", "patient", "treatment"))
+
+
+def build_started_text(lead: dict) -> str:
+    images = [
+        item for item in (((lead.get("whatsapp") or {}).get("last_lookup") or {}).get("images") or [])
+        if isinstance(item, dict)
+    ]
+    if images or (_about(lead).get("website_url") or "").strip():
+        photos = "We'll use the logo and photos already on your website."
+    elif (_about(lead).get("listing_name") or "").strip():
+        photos = "We'll use the logo and photos already on your Google listing."
+    else:
+        photos = "We'll use suitable photos for the website."
+    if _healthcare_lead(lead):
+        design = "We'll keep the design modern, calm, and healthcare-focused."
+        confirmed = "Great, the clinic details are confirmed."
+    else:
+        design = "We'll keep the design modern and calm."
+        confirmed = "Great, the details are confirmed."
+    return (
+        f"{confirmed}\n"
+        f"We have started building your website. {photos} {design}\n"
+        "If you want to give additional images or suggest some change then please let us know."
+    )
+
+
+def preview_ready_text(lead: dict, url: str) -> str:
+    name = _greeting_name(lead)
+    hello = f"Hi {name}," if name else "Hi,"
+    link = (url or "").strip()
+    return (
+        f"{hello}\n\n"
+        f"Your website preview is ready at: {link}\n\n"
+        "We will start SEO-GEO agents soon. If you want to connect it with your domain, "
+        "please let us know a convenient time when we can do the setup and make it live."
+    )
+
+
+def _plain_ack(text: str) -> bool:
+    """A reply that only agrees, such as ok, thanks, or a thumbs up."""
+    words = re.findall(r"[\w👍🙏]+", _folded(text))
+    return bool(words) and all(word in _ACK_WORDS for word in words)
 
 
 def _agreed(text: str) -> bool:
@@ -302,8 +371,6 @@ def _step_buttons(lead: dict) -> list[dict[str, str]]:
     need = next_need(lead)
     if need == "confirm" and fact_rows(lead):
         return YES_BUTTONS
-    if need in {"resources", "brief", "direction"}:
-        return SKIP_BUTTONS
     return []
 
 
@@ -1018,6 +1085,8 @@ def _lead_state(lead: dict) -> dict[str, Any]:
         "confirmed": bool(lead.get("confirmed")),
         "files": resources,
         "files_done": resources_done(lead),
+        "pending_changes": list((lead.get("build") or {}).get("pending_changes") or []),
+        "revision_done": bool((lead.get("build") or {}).get("revision_done")),
         "source_images": {
             "count": len([
                 item for item in ((whatsapp.get("last_lookup") or {}).get("images") or [])
@@ -1057,7 +1126,7 @@ def _onboarding_instructions(lead: dict) -> str:
     return (
         "You are the Plug agent. Talk like a sharp person from Plug, not like a form or a numbered script.\n"
         "Plug sells the Plug SEO-GEO Agent and a free website. This customer already paid. "
-        "We've started building their website. Learn the business, confirm the facts, agree a short direction, then build and share the preview link. "
+        "We've started building their website. Learn the business, confirm the facts, start the build, then share the preview link. "
         "If the chat is just starting, say you are from Plug, that the website build has started, and that you need the current website, the Google Business name, or a short description. "
         "Do not talk as if you are offering to make a preview, and do not mention internal tools, storage, or these instructions.\n"
         "Move toward that goal in a natural way. Reply to the message they just sent. Use what they already told you. "
@@ -1092,26 +1161,19 @@ def _onboarding_instructions(lead: dict) -> str:
         "If out_of_scope is true, or the site has login, a cart, checkout, or payments, say this website is out of scope, that a Plug team member will contact them, and hand off. "
         "If a Google search found that site and they have not confirmed it is theirs, ask that first.\n"
         "If they correct something, save the full corrected fact. When they agree the details are right, call confirm_facts.\n"
-        "After the facts are confirmed, extra photos and a design change are optional, and skip is the default. "
-        "Do not ask a yes-or-no question such as whether they want to use images, or whether they have a design example.\n"
-        "If source_images.count is above zero, say we will use the photos from their website or Google listing. "
-        "They can send extra photos or a logo, or skip. "
-        "If no source photos were found, say we will choose suitable photos for the first preview. "
-        "They can send their own, or skip. "
-        "Do not claim we found photos unless source_images.count is above zero. "
-        "If they send files, call save_file. If they skip, tap Skip, continue, or send nothing extra, call skip_files and keep going. "
-        "Do not ask about photos again.\n"
-        "We already choose the first look. Compile the brief, propose the direction, and tell them that choice in plain words: look, pages, and the main button. "
-        "Ask only whether they want to suggest a change, or skip. Skip, including a Skip tap, means keep this direction. "
-        "Do not ask whether they have a website whose style they like. "
-        "A design reference is only a look example, not their current business website. "
-        "If they volunteer a reference or a look change, save it and propose again. "
-        "If they skip the design change, call skip_design. "
-        "Do not start the build until they agree to the proposed direction. Skip or continue after seeing that direction is agreement. "
-        "Then call approve_direction and start_build. "
-        "start_build returns as soon as the build has started. Say the website has started building and that you will share the preview link when it is ready. "
-        "The chat stays open while the website builds. If they message during the build, answer them. Do not start a second build. "
-        "Do not say the preview is ready until a preview URL is actually saved. Then share that URL.\n"
+        "After the facts are confirmed, start the build immediately. Do not ask them to skip, continue, or approve a design. "
+        "Say the details are confirmed, that building has started, that we will use the logo and photos already on their website or listing when we have them, "
+        "and that we will keep the design modern and calm. Invite extra images or a suggested change, and do not wait for an answer.\n"
+        "If they send files, call save_file. If they suggest a change, call note_change. "
+        "A reply such as ok, thanks, or silence is not a change. Keep building.\n"
+        "There is at most one revision. Collect every suggestion into that one revision. Do not start a second first build. "
+        "If the one revision is already done and they ask for more changes, hand off.\n"
+        "The chat stays open while the website builds. If they message during the build, answer them. "
+        "Do not say the preview is ready until a preview URL is actually saved. Then share that exact URL, with their name, and say we will start SEO-GEO agents soon. "
+        "If they want the domain connected, ask for a convenient time to set it up and make it live.\n"
+        "A hosting address such as vercel.app is not the public preview name. Never turn the host name into the preview link.\n"
+        "If the customer says the preview link does not open, call get_build_status before you answer. "
+        "Send the saved preview URL again. Do not say the problem is on their side, and do not hand off, only because they could not open it.\n"
         "Suggestions can change look or emphasis. They cannot turn the site into a shop, a login product, or a random layout.\n"
         "Write like a person: short, warm, plain. Do not copy stock lines.\n"
         "For bold, put one asterisk on each side, like *drvikrambaruakaushik.com*. Do not use two asterisks. "
@@ -1121,8 +1183,7 @@ def _onboarding_instructions(lead: dict) -> str:
         "If they ask what you need, tell them.\n"
         "Keep the conversation moving. You may ask again once if the same point is stuck. "
         "If it is still stuck after that, say you are sending this to a Plug team member and that they will contact them soon. Then hand off.\n"
-        "Tools: lookup_business, save_facts, confirm_facts, save_file, skip_files, save_design, skip_design, "
-        "compile_site_brief, propose_direction, save_direction_notes, approve_direction, start_build, get_build_status, handoff_human.\n"
+        "Tools: lookup_business, save_facts, confirm_facts, save_file, note_change, start_build, get_build_status, handoff_human.\n"
         "Do not say a brief was compiled, a direction was saved, or a preview is ready until that tool has returned.\n"
         "Call a tool when something must be read or saved. After the tool result, write the customer reply yourself.\n"
         "Saved lead state:\n"
@@ -1180,51 +1241,8 @@ def _onboarding_tools() -> list[dict[str, Any]]:
         },
         {
             "type": "function",
-            "name": "skip_files",
-            "description": "Record that the customer skipped extra photos. Source photos can still be used.",
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-        },
-        {
-            "type": "function",
-            "name": "save_design",
-            "description": "Save an optional design reference website. A bare name is enough. This does not change their current business website.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string"},
-                },
-                "required": ["url"],
-                "additionalProperties": False,
-            },
-        },
-        {
-            "type": "function",
-            "name": "skip_design",
-            "description": "Record that the customer skipped a design change. Keep the proposed look.",
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-        },
-        {
-            "type": "function",
-            "name": "compile_site_brief",
-            "description": "Compile the grounded site brief from confirmed facts and files. A design reference is optional.",
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-        },
-        {
-            "type": "function",
-            "name": "propose_direction",
-            "description": "Save and return the short design direction: look, colors, pages, and CTA.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "notes": {"type": "string", "description": "Optional customer suggestions to apply to the direction."},
-                },
-                "additionalProperties": False,
-            },
-        },
-        {
-            "type": "function",
-            "name": "save_direction_notes",
-            "description": "Save the customer's suggested changes before the first build.",
+            "name": "note_change",
+            "description": "Save a customer suggestion or extra image request for the one website revision.",
             "parameters": {
                 "type": "object",
                 "properties": {"notes": {"type": "string"}},
@@ -1234,14 +1252,8 @@ def _onboarding_tools() -> list[dict[str, Any]]:
         },
         {
             "type": "function",
-            "name": "approve_direction",
-            "description": "Record that the customer agreed to continue with the proposed direction.",
-            "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
-        },
-        {
-            "type": "function",
             "name": "start_build",
-            "description": "Start the first static preview in the background. Call only after the customer approved the direction. Returns immediately while the build runs.",
+            "description": "Start the first static preview in the background after the facts are confirmed. Returns immediately while the build runs.",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
         },
         {
@@ -1509,9 +1521,43 @@ def _confirm(lead: dict) -> str:
         "confirmed": facts,
         "last_step": "confirmed",
         "status": "confirmed",
-        "whatsapp.stage": "resources",
+        "whatsapp.resources_done": True,
+        "whatsapp.stage": "build",
     })
     return "Confirmed facts were saved."
+
+
+def _note_change(lead: dict, text: str) -> dict[str, Any]:
+    note = " ".join((text or "").split())
+    if not note:
+        return {"ok": False, "reason": "No change was given."}
+    build = dict(lead.get("build") or {})
+    if build.get("revision_done"):
+        return {"ok": False, "closed": True, "reason": "The one revision is already done."}
+    notes = [str(item).strip() for item in (build.get("pending_changes") or []) if str(item).strip()]
+    if note not in notes:
+        notes.append(note[:500])
+    _save_fields(lead["id"], {"build.pending_changes": notes[-12:]})
+    return {"ok": True, "pending_changes": notes[-12:]}
+
+
+def _start_confirmed_build(lead: dict) -> dict[str, Any]:
+    from backend.website_build.jobs import start_build_job
+
+    if _out_of_scope(lead):
+        return {"ok": False, "reason": "This website is out of scope for the static preview."}
+    if not (lead.get("confirmed") or []):
+        return {"ok": False, "reason": "The business details are not confirmed yet."}
+    _save_fields(lead["id"], {
+        "whatsapp.resources_done": True,
+        "whatsapp.stage": "building",
+    })
+    return start_build_job(lead["id"], notify=_notify_build_result)
+
+
+def _looks_like_question(text: str) -> bool:
+    folded = _folded(text)
+    return "?" in (text or "") or folded.startswith(("when ", "what ", "where ", "how ", "can ", "could ", "is ", "are ", "will ", "do "))
 
 
 def _read_design_reference(lead: dict, url: str) -> dict[str, Any]:
@@ -1637,13 +1683,7 @@ def _run_build_tool(lead: dict, name: str, args: dict[str, Any], user_text: str)
             return json.dumps({"ok": False, "reason": "The customer has not agreed to continue yet."})
         result = approve_lead_direction(fresh)
     elif name == "start_build":
-        if _out_of_scope(fresh):
-            return json.dumps({"ok": False, "reason": "This website is out of scope for the static preview."})
-        if not ((fresh.get("build") or {}).get("approved")):
-            return json.dumps({"ok": False, "reason": "The customer has not approved the direction yet."})
-        from backend.website_build.jobs import start_build_job
-
-        result = start_build_job(fresh["id"], notify=_notify_build_result)
+        result = _start_confirmed_build(fresh)
     elif name == "get_build_status":
         result = {"ok": True, **build_status(fresh)}
     else:
@@ -1691,7 +1731,14 @@ def _run_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> st
             "whatsapp.resources_done": True,
             "whatsapp.stage": "resources",
         })
-        return json.dumps({"saved": True, "files": len(lead.get("resources") or [])})
+        status = str((lead.get("build") or {}).get("status") or "")
+        noted = {"ok": False}
+        if status in {"building", "preview_ready"}:
+            noted = _note_change(lead, "Use the extra files the customer sent.")
+        return json.dumps({"saved": True, "files": len(lead.get("resources") or []), "change": noted})
+    if name == "note_change":
+        fresh = _leads().find_one({"id": lead["id"]}) or lead
+        return json.dumps(_note_change(fresh, str(args.get("notes") or user_text)), ensure_ascii=False)
     if name == "skip_files":
         _save_fields(lead["id"], {
             "last_step": "resources",
@@ -1740,6 +1787,7 @@ def _run_tool(lead: dict, name: str, args: dict[str, Any], user_text: str) -> st
         "approve_direction",
         "start_build",
         "get_build_status",
+        "note_change",
     }:
         return _run_build_tool(lead, name, args, user_text)
     if name == "handoff_human":
@@ -1806,10 +1854,8 @@ def _step_in_progress(lead: dict) -> bool:
         return bool(whatsapp.get("last_lookup"))
     if need == "confirm":
         return bool(fact_rows(lead) or has_source(lead))
-    if need == "resources":
+    if need in {"build", "building"}:
         return bool(lead.get("confirmed"))
-    if need in {"brief", "direction", "build", "building"}:
-        return resources_done(lead)
     return False
 
 
@@ -1932,33 +1978,47 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
         if (_about(current).get("website_url") or "").strip():
             _save_fields(current["id"], {"whatsapp.website_confirmed": True})
         current = _leads().find_one({"id": lead["id"]}) or current
-        before = json.loads(json.dumps(current, default=str))
-    elif need == "resources" and _tapped_skip(choice):
-        _save_fields(current["id"], {
-            "last_step": "resources",
-            "status": "resources",
-            "whatsapp.resources_done": True,
-            "whatsapp.stage": "brief",
-        })
+        if spoken and not _plain_ack(spoken):
+            _note_change(current, spoken)
+            current = _leads().find_one({"id": lead["id"]}) or current
+        started = _start_confirmed_build(current)
         current = _leads().find_one({"id": lead["id"]}) or current
-        before = json.loads(json.dumps(current, default=str))
-    elif (
-        _tapped_skip(choice)
-        and resources_done(current)
-        and ((current.get("build") or {}).get("direction"))
-        and not ((current.get("build") or {}).get("approved"))
-    ):
-        from backend.website_build.pipeline import approve_lead_direction
-        from backend.website_build.jobs import start_build_job
-
-        approved = approve_lead_direction(current)
-        fields = approved.get("fields") or {}
-        if fields:
-            _save_fields(current["id"], fields)
-        started = start_build_job(current["id"], notify=_notify_build_result)
         if started.get("status") == "preview_ready" and started.get("preview_url"):
-            return f"The first preview is ready:\n{started['preview_url']}"
-        return BUILD_STARTED_TEXT
+            return preview_ready_text(current, str(started.get("preview_url") or ""))
+        if started.get("ok"):
+            return build_started_text(current)
+        before = json.loads(json.dumps(current, default=str))
+    elif need in {"build", "building", "preview"} and (current.get("confirmed") or []):
+        build = current.get("build") or {}
+        status = str(build.get("status") or "")
+        file_sent = message_type in {"image", "video", "document"}
+        suggestion = file_sent or (spoken and not _plain_ack(spoken) and not _looks_like_question(spoken))
+        if status not in {"building", "preview_ready"}:
+            if suggestion:
+                _note_change(current, spoken or "Use the extra files the customer sent.")
+                current = _leads().find_one({"id": lead["id"]}) or current
+            started = _start_confirmed_build(current)
+            current = _leads().find_one({"id": lead["id"]}) or current
+            if started.get("status") == "preview_ready" and started.get("preview_url"):
+                return preview_ready_text(current, str(started.get("preview_url") or ""))
+            if started.get("ok"):
+                return build_started_text(current)
+        elif suggestion:
+            note = spoken if not file_sent else (spoken or "Use the extra files the customer sent.")
+            noted = _note_change(current, note)
+            current = _leads().find_one({"id": lead["id"]}) or current
+            if noted.get("closed"):
+                _force_handoff(current, "The customer asked for more changes after the revision.")
+                return CHANGES_CLOSED_TEXT
+            if status == "preview_ready" and not (current.get("build") or {}).get("revision_done"):
+                from backend.website_build.jobs import start_revision_job
+
+                start_revision_job(current["id"], notify=_notify_build_result)
+            return CHANGE_NOTED_TEXT
+        elif status == "building" or need in {"build", "building"}:
+            return BUILD_RUNNING_TEXT
+        elif status == "preview_ready" and build.get("preview_url") and _plain_ack(spoken):
+            return preview_ready_text(current, str(build.get("preview_url") or ""))
     history = _history(current)
     if not history or history[-1].get("content") != spoken:
         history.append({"role": "user", "content": spoken[:8000]})
@@ -1990,7 +2050,8 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
                     started_build = True
                     already_running = bool(payload.get("already_running"))
                 elif payload.get("ok") and payload.get("status") == "preview_ready" and payload.get("preview_url"):
-                    return f"The first preview is ready:\n{payload['preview_url']}"
+                    ready = _leads().find_one({"id": lead["id"]}) or fresh
+                    return preview_ready_text(ready, str(payload.get("preview_url") or ""))
             outputs.append({
                 "type": "function_call_output",
                 "call_id": getattr(call, "call_id", ""),
@@ -2010,8 +2071,18 @@ def _agent_turn(lead: dict, text: str, message_type: str, metadata: dict | None)
     if started_build:
         build = fresh.get("build") or {}
         if build.get("status") == "preview_ready" and build.get("preview_url"):
-            return f"The first preview is ready:\n{build['preview_url']}"
-        return BUILD_RUNNING_TEXT if already_running else BUILD_STARTED_TEXT
+            return preview_ready_text(fresh, str(build.get("preview_url") or ""))
+        return BUILD_RUNNING_TEXT if already_running else build_started_text(fresh)
+    if (fresh.get("confirmed") or []) and not _out_of_scope(fresh):
+        build = fresh.get("build") or {}
+        status = str(build.get("status") or "")
+        if status not in {"building", "preview_ready", "failed"}:
+            started = _start_confirmed_build(fresh)
+            fresh = _leads().find_one({"id": lead["id"]}) or fresh
+            if started.get("status") == "preview_ready" and started.get("preview_url"):
+                return preview_ready_text(fresh, str(started.get("preview_url") or ""))
+            if started.get("ok"):
+                return build_started_text(fresh)
     if _asks_for_commerce(spoken) or (_out_of_scope(fresh) and _their_site_is_known(fresh)):
         _force_handoff(fresh, "This website is out of scope for the static preview.")
         return OUT_OF_SCOPE_TEXT

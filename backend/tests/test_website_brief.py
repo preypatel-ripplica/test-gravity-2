@@ -6,7 +6,6 @@ from backend.bot.website_brief import (
     HANDOFF_TEXT,
     HISTORY_TURNS,
     OUT_OF_SCOPE_TEXT,
-    SKIP_BUTTONS,
     SOURCE_BUTTONS,
     SOURCE_TEXT,
     YES_BUTTONS,
@@ -337,7 +336,7 @@ def test_skip_design_lets_the_brief_start(monkeypatch):
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
     skipped = _run_tool(store.doc, "skip_design", {}, "skip")
     assert '"skipped": true' in skipped
-    assert next_need(store.doc) == "brief"
+    assert next_need(store.doc) == "build"
     compiled = compile_lead_brief(store.doc)
     assert compiled["ok"] is True
 
@@ -503,47 +502,76 @@ def test_confirm_reply_offers_a_yes_button(monkeypatch):
     assert not store.doc.get("confirmed")
 
 
-def test_skip_tap_marks_photos_optional_and_offers_skip_again(monkeypatch):
+def test_confirming_details_starts_the_build_without_skip(monkeypatch):
+    from backend.bot.website_brief import build_started_text
+
     lead = _lead(
         about={"source": "website", "website_url": "https://northwind.example"},
-        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        extracted=[{"label": "Name", "value": "Northwind Clinic"}],
+        contact={"name": "Dr UMMED KUMAR, MBBS", "phone": "9876543210", "country_code": "+91", "email": "prey@example.com"},
     )
-    store = _Leads(lead)
-    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
-    monkeypatch.setattr(
-        "backend.bot.website_brief._luna_create",
-        lambda **kwargs: _response(text="We already chose a modern look. You can suggest a change, or skip."),
-    )
-    reply = _agent_turn(store.doc, "Skip", "button_reply", {"reply_title": "Skip"})
-    assert store.doc["whatsapp"]["resources_done"] is True
-    assert reply["text"].startswith("We already chose")
-    assert reply["buttons"] == SKIP_BUTTONS
-
-
-def test_skip_tap_after_direction_starts_the_build(monkeypatch):
-    lead = _lead(
-        about={"source": "website", "website_url": "https://northwind.example"},
-        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
-        build={
-            "direction": {"summary": "A modern clinic website"},
-            "approved": False,
-            "status": "direction_proposed",
-        },
-    )
-    lead["whatsapp"]["resources_done"] = True
     store = _Leads(lead)
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
     started = {}
 
     def fake_start(lead_id, notify=None, resume=False):
         started["lead_id"] = lead_id
+        store.doc["build"] = {"status": "building", "approved": True}
         return {"ok": True, "status": "building", "started": True}
 
     monkeypatch.setattr("backend.website_build.jobs.start_build_job", fake_start)
-    reply = _agent_turn(store.doc, "Skip", "button_reply", {"reply_title": "Skip"})
-    assert reply == "We've *started building* the website. I will share the preview link as soon as it is ready."
-    assert store.doc["build"]["approved"] is True
+    reply = _agent_turn(store.doc, "ok", "text", None)
     assert started["lead_id"] == "wlead:test"
+    assert store.doc.get("confirmed")
+    assert reply == build_started_text(store.doc)
+    assert "Skip" not in reply
+    assert "started building" in reply
+
+
+def test_ok_during_the_build_does_not_start_a_second_build(monkeypatch):
+    lead = _lead(
+        about={"source": "website", "website_url": "https://northwind.example"},
+        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        build={"status": "building", "approved": True},
+    )
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    starts = {"count": 0}
+
+    def fake_start(lead_id, notify=None, resume=False):
+        starts["count"] += 1
+        return {"ok": True, "status": "building", "already_running": True}
+
+    monkeypatch.setattr("backend.website_build.jobs.start_build_job", fake_start)
+    reply = _agent_turn(store.doc, "ok", "text", None)
+    assert reply == "The website is still building. I will share the preview link as soon as it is ready."
+    assert starts["count"] == 0
+    assert not (store.doc.get("build") or {}).get("pending_changes")
+
+
+def test_a_suggestion_during_the_build_is_saved_for_one_revision(monkeypatch):
+    lead = _lead(
+        about={"source": "website", "website_url": "https://northwind.example"},
+        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        build={"status": "building", "approved": True},
+    )
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    reply = _agent_turn(store.doc, "Please make the header blue", "text", None)
+    assert reply == "Okay, we will make this change. I will share the preview link once it is ready."
+    assert store.doc["build"]["pending_changes"] == ["Please make the header blue"]
+
+
+def test_preview_message_uses_the_customer_name_and_saved_url():
+    from backend.bot.website_brief import preview_ready_text
+
+    lead = _lead(contact={"name": "Dr UMMED KUMAR, MBBS (GOA MEDICAL COLLEGE)", "phone": "9876543210"})
+    text = preview_ready_text(lead, "https://bhumika-clinic.pages.dev/")
+    assert text.startswith("Hi Dr Ummed,")
+    assert "https://bhumika-clinic.pages.dev/" in text
+    assert "SEO-GEO agents soon" in text
+    assert "convenient time" in text
+    assert "The first preview is ready" not in text
 
 
 def test_handoff_marks_the_lead_for_a_person(monkeypatch):

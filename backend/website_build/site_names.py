@@ -8,13 +8,41 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-_HOST_SUFFIXES = (
-    ".pages.dev",
-    ".github.io",
+_PLATFORM_SUFFIXES = (
+    ".vercel.app",
     ".netlify.app",
+    ".herokuapp.com",
+    ".onrender.com",
+    ".firebaseapp.com",
+    ".azurewebsites.net",
+    ".amplifyapp.com",
+    ".github.io",
+    ".pages.dev",
     ".web.app",
     ".workers.dev",
+    ".fly.dev",
+    ".surge.sh",
 )
+_BLOCKED_SLUGS = {
+    "amplifyapp",
+    "app",
+    "azurewebsites",
+    "cloudflare",
+    "firebase",
+    "firebaseapp",
+    "github",
+    "google",
+    "heroku",
+    "herokuapp",
+    "netlify",
+    "onrender",
+    "pages",
+    "surge",
+    "vercel",
+    "web",
+    "workers",
+    "www",
+}
 _COMMON_TLDS = {"com", "in", "org", "net", "co", "io", "ai", "dev", "info", "biz"}
 _SECOND_LEVEL = {"co", "com", "org", "net", "ac", "gov"}
 
@@ -23,6 +51,13 @@ def slug_part(value: str) -> str:
     text = (value or "").casefold().replace("&", " and ").replace("'", "")
     slug = re.sub(r"[^a-z0-9]+", "-", text).strip("-")
     return re.sub(r"-{2,}", "-", slug)[:58].strip("-")
+
+
+def _usable_slug(value: str) -> str:
+    slug = slug_part(value)
+    if not slug or slug in _BLOCKED_SLUGS:
+        return ""
+    return slug
 
 
 def slug_from_website(url: str) -> str:
@@ -34,17 +69,17 @@ def slug_from_website(url: str) -> str:
     host = (urlparse(raw).hostname or "").casefold().removeprefix("www.")
     if not host:
         return ""
-    for suffix in _HOST_SUFFIXES:
-        if host.endswith(suffix):
-            return slug_part(host[: -len(suffix)].split(".")[-1])
+    for suffix in _PLATFORM_SUFFIXES:
+        if host == suffix.removeprefix(".") or host.endswith(suffix):
+            return _usable_slug(host[: -len(suffix)])
     parts = [part for part in host.split(".") if part]
     if not parts:
         return ""
     if len(parts) >= 3 and parts[-2] in _SECOND_LEVEL:
-        return slug_part(parts[-3])
+        return _usable_slug(parts[-3])
     if len(parts) >= 2 and (parts[-1] in _COMMON_TLDS or len(parts[-1]) <= 3):
-        return slug_part(parts[-2])
-    return slug_part(parts[0])
+        return _usable_slug(parts[-2])
+    return _usable_slug(parts[0])
 
 
 def doctor_slug(name: str) -> str:
@@ -96,7 +131,7 @@ def slug_candidates(*, website_url: str = "", listing_name: str = "", doctor_nam
     seen: set[str] = set()
     unique: list[str] = []
     for item in candidates:
-        slug = slug_part(item)
+        slug = _usable_slug(item)
         if slug and slug not in seen:
             seen.add(slug)
             unique.append(slug)

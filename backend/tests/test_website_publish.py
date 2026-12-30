@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.website_build.cloudflare_publish import pages_asset_hash
+from backend.website_build.cloudflare_publish import pages_asset_hash, pages_preview_url
 from backend.website_build.github_repo import (
     PublishError,
     assert_no_project_secrets,
@@ -13,6 +13,24 @@ from backend.website_build.github_repo import (
 )
 from backend.website_build.publish import publish_site
 from backend.website_build.site_names import hints_from_site, preferred_slug, slug_candidates, slug_from_website
+
+
+def test_hosting_platform_does_not_become_the_site_name():
+    assert slug_from_website("https://bhumika-clinic.vercel.app") == "bhumika-clinic"
+    assert slug_from_website("https://northwind-clinic.netlify.app/about") == "northwind-clinic"
+    assert slug_from_website("https://vercel.app") == ""
+    assert preferred_slug(
+        website_url="https://bhumika-clinic.vercel.app",
+        doctor_name="Dr. Ummed Kumar Meena",
+    ) == "bhumika-clinic"
+    assert preferred_slug(website_url="https://vercel.app", listing_name="Shree Bhumika Clinic") == "shree-bhumika-clinic"
+    assert "vercel" not in slug_candidates(website_url="https://bhumika-clinic.vercel.app", doctor_name="Dr Ummed")
+
+
+def test_preview_url_uses_the_hostname_cloudflare_assigned():
+    assert pages_preview_url("bhumika-clinic", {"subdomain": "bhumika-clinic.pages.dev"}) == "https://bhumika-clinic.pages.dev/"
+    assert pages_preview_url("vercel", {"subdomain": "vercel-c9v.pages.dev"}) == "https://vercel-c9v.pages.dev/"
+    assert pages_preview_url("northwindclinic") == "https://northwindclinic.pages.dev/"
 
 
 def test_website_name_is_preferred():

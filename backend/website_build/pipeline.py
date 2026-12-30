@@ -287,7 +287,7 @@ def finish_lead_build(lead: dict, brief: dict | None = None, build: dict | None 
             build["error"] = str(exc)
             return {"ok": False, "reason": build["error"], "fields": {"build": build}}
 
-    if published_ok:
+    if published_ok and build.get("revision_done"):
         cleanup_preview_dir(lead_id)
 
     build.update({

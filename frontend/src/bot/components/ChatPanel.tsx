@@ -107,6 +107,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
   const [lightbox, setLightbox] = useState<{ src: string; name?: string; caption?: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const draftRef = useRef<HTMLTextAreaElement>(null);
   const anchorRef = useRef<number | null>(null);
 
   // recording
@@ -156,6 +157,19 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
     if (near || items.length <= PAGE) el.scrollTop = el.scrollHeight;
   }, [items.length, pageCount]);
   useEffect(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; }, [c.id]);
+  useEffect(() => {
+    const el = draftRef.current;
+    if (!el) return;
+    const grow = () => {
+      el.style.height = "auto";
+      const max = Math.min(560, Math.round(window.innerHeight * 0.7));
+      el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+      el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+    };
+    grow();
+    window.addEventListener("resize", grow);
+    return () => window.removeEventListener("resize", grow);
+  }, [draft, mode, recording]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el || !hasMore || el.scrollTop >= 80) return;
@@ -313,13 +327,14 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
         ) : (
           <div className="flex items-end gap-2">
             <textarea
+              ref={draftRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
               rows={1}
               disabled={mode === "message" && !canReply}
               placeholder={mode === "note" ? "Add an internal note…" : resolved ? "Chat is resolved" : !windowOpen ? "24-hour messaging window closed" : "Reply to patient…"}
-              className="flex-1 resize-none rounded-lg border border-line bg-panel2 px-3 py-2 text-[13px] outline-none focus:border-accent/50 disabled:opacity-50"
+              className="max-h-[70vh] flex-1 resize-none overflow-hidden rounded-lg border border-line bg-panel2 px-3 py-2 text-[13px] outline-none focus:border-accent/50 disabled:opacity-50"
             />
             {mode === "message" && !draft.trim() && canRecord ? (
               <button onClick={startRecording} disabled={!canReply} title="Record voice note" className="grid h-9 w-9 place-items-center rounded-lg bg-accent text-accent-fg disabled:opacity-40"><Icon name="mic" size={16} /></button>
