@@ -8,7 +8,7 @@ import type {
 import { TEMPLATE_CATEGORIES, canonicalDisposition } from "./types";
 import { ACTIVE_FLOW } from "./data/flows";
 import { makeSeed, ACCOUNT_ID, WABA_ID, type DB } from "./data/seed";
-import { renderTemplateBody, countBodyVariables, componentsFrom, firstName } from "./lib/templates";
+import { renderTemplateBody, renderTemplateButtons, countBodyVariables, componentsFrom, firstName } from "./lib/templates";
 import { utcMs, isMobile } from "./lib/ui";
 import { playNotificationTone, notify } from "./lib/sound";
 import * as api from "./api";
@@ -211,6 +211,8 @@ interface Store {
   convCounts: { inbox: number; template: number };
   /** Tells the store which tab is on screen (loads it on first open). */
   setConversationView: (view: ConvView) => void;
+  /** Plug-sales merges template-awaiting chats into the main list. */
+  ensureTemplateConversations: () => void;
   refreshBroadcast: (id: string) => Promise<void>;
   refreshTemplates: () => Promise<void>;
   syncTemplates: () => Promise<void>;
@@ -455,7 +457,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const msgs = { ...d.messages, [conv.id]: [...(d.messages[conv.id] ?? []), m] };
     // A template does NOT reopen a closed window (the server stopped claiming
     // that too); it only marks the chat as awaiting a reply.
-    const convs = d.conversations.map((c) => c.id === conv.id ? { ...c, awaiting_template_reply: m.message_type === "template" ? true : c.awaiting_template_reply, last_message_text: preview, last_message_at: m.created_at, last_message_direction: "outgoing" as const } : c);
+    const convs = d.conversations.map((c) => c.id === conv.id ? { ...c, awaiting_template_reply: m.message_type === "template" ? true : c.awaiting_template_reply, last_template_name: m.message_type === "template" ? (m.metadata.template?.name ?? c.last_template_name) : c.last_template_name, last_message_text: preview, last_message_at: m.created_at, last_message_direction: "outgoing" as const } : c);
     return { ...d, messages: msgs, conversations: convs };
   };
 
@@ -771,7 +773,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const existing = next.conversations.find((c) => c.contact_phone === r.contact_phone);
             const conv: Conversation = existing ?? newConversation(r.contact_phone, r.contact_name);
             if (!existing) next = { ...next, conversations: [conv, ...next.conversations] };
-            const m: MessageRecord = { id: uid("msg"), whatsapp_account_id: ACCOUNT_ID, contact_phone: r.contact_phone, direction: "outgoing", message_type: "template", text: renderTemplateBody(tmpl.components, r.params), metadata: { sent_by: "broadcast", broadcast_id: b.id, template: { name: tmpl.name, language: tmpl.language, params: r.params }, meta_message_id: r.meta_message_id ?? undefined }, status: "sent", created_at: nowIso() };
+            const m: MessageRecord = { id: uid("msg"), whatsapp_account_id: ACCOUNT_ID, contact_phone: r.contact_phone, direction: "outgoing", message_type: "template", text: renderTemplateBody(tmpl.components, r.params), metadata: { sent_by: "broadcast", broadcast_id: b.id, template: { name: tmpl.name, language: tmpl.language, params: r.params, buttons: renderTemplateButtons(tmpl.components, r.params, tmpl.body_variable_count) }, meta_message_id: r.meta_message_id ?? undefined }, status: "sent", created_at: nowIso() };
             next = appendOutgoing(next, conv, m, `📋 ${tmpl.name}`);
           }
           const counts = countsOf(updated);
@@ -957,6 +959,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     convWatched.current = view;
     if (view === "template" && convPagingRef.current.template.loaded === 0) void refreshTemplateView();
   }, [refreshTemplateView]);
+  const ensureTemplateConversations = useCallback(() => {
+    if (convPagingRef.current.template.loaded === 0) void refreshTemplateView();
+  }, [refreshTemplateView]);
 
   const value = useMemo<Store>(() => {
     const runByPhone = new Map<string, WorkflowRun>();
@@ -1017,7 +1022,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         const conv = existing ?? newConversation(phone, name);
         convId = conv.id;
         let next = existing ? d : { ...d, conversations: [conv, ...d.conversations], contacts: d.contacts.some((c) => c.phone === phone) ? d.contacts : [...d.contacts, { id: uid("ct"), whatsapp_account_id: ACCOUNT_ID, phone, name, source: "import" as const, opted_out: false, marketing_opt_in: true, tags: [], last_inbound_at: null, created_at: nowIso() }] };
-        const m: MessageRecord = { id: uid("msg"), whatsapp_account_id: ACCOUNT_ID, contact_phone: phone, direction: "outgoing", message_type: "template", text: renderTemplateBody(template.components, params), metadata: { sent_by: sentBy, template: { name: template.name, language: template.language, params }, ...(broadcastId ? { broadcast_id: broadcastId } : {}), meta_message_id: `wamid.${uid("t").toUpperCase()}` }, status: "created", created_at: nowIso() };
+        const m: MessageRecord = { id: uid("msg"), whatsapp_account_id: ACCOUNT_ID, contact_phone: phone, direction: "outgoing", message_type: "template", text: renderTemplateBody(template.components, params), metadata: { sent_by: sentBy, template: { name: template.name, language: template.language, params, buttons: renderTemplateButtons(template.components, params, template.body_variable_count) }, ...(broadcastId ? { broadcast_id: broadcastId } : {}), meta_message_id: `wamid.${uid("t").toUpperCase()}` }, status: "created", created_at: nowIso() };
         next = appendOutgoing(next, conv, m, `📋 ${template.name}`);
         window.setTimeout(() => simulateTicks(conv.id, m.id), 0);
         return next;
@@ -1068,7 +1073,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       callReviews, startCallReview,
       loadMoreConversations,
       hasMoreConversations: (view: ConvView = "inbox") => convPaging[view].loaded < convPaging[view].total,
-      convCounts, setConversationView,
+      convCounts, setConversationView, ensureTemplateConversations,
       syncTemplates: async () => {
         if (!remote) return;
         const r = await api.syncTemplates(db.account.id);

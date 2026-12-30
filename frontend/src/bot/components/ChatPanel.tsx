@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Conversation, MessageRecord, Note } from "../types";
+import type { Conversation, MessageRecord, Note, Template } from "../types";
 import { useStore, isWithinWindow, remainingMs } from "../store";
-import { Avatar, Icon, clockTime, dayKey, dayLabel, displayName, fullDate } from "../lib/ui";
+import { Avatar, Badge, Icon, clockTime, dayKey, dayLabel, displayName, fullDate } from "../lib/ui";
+import { buttonsForTemplateMessage } from "../lib/templates";
+import { isPlugSales, templateKindOf } from "../lib/templateKinds";
 import Ticks from "./Ticks";
 import Lightbox from "./Lightbox";
+import TemplateButtons from "./TemplateButtons";
 import VoiceMessage, { mmss } from "./VoiceMessage";
 
 const PAGE = 30;
@@ -55,6 +58,11 @@ function InteractivePreview({ m }: { m: MessageRecord }) {
       </div>
     );
   return null;
+}
+
+function TemplatePreview({ m, templates }: { m: MessageRecord; templates: Template[] }) {
+  if (m.message_type !== "template") return null;
+  return <TemplateButtons buttons={buttonsForTemplateMessage(m, templates)} />;
 }
 
 function MediaAttachment({ m, onOpen }: { m: MessageRecord; onOpen: (src: string, name?: string, caption?: string) => void }) {
@@ -120,7 +128,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
   const canRecord = store.features.voiceNotes && typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia && "MediaRecorder" in window;
 
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(t); }, []);
-  useEffect(() => { store.ensureMessages(c.id); store.ensureNotes(c.id); store.markViewed(c.id); store.setOpenConversation(c.id); setPageCount(1); setDraft(""); setError(null); setMenu(false); return () => store.setOpenConversation(null); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [c.id]);
+  useEffect(() => { store.ensureMessages(c.id); store.ensureNotes(c.id); store.ensureTemplates(); store.markViewed(c.id); store.setOpenConversation(c.id); setPageCount(1); setDraft(""); setError(null); setMenu(false); return () => store.setOpenConversation(null); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [c.id]);
   // Left-edge swipe-to-go-back for installed iOS apps, which have no OS back
   // gesture. Passive (no preventDefault) so scrolling and audio seeking are unaffected.
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
@@ -226,6 +234,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
   const stopRecording = (cancel: boolean) => { cancelRef.current = cancel; recRef.current?.stop(); };
 
   const contact = displayName(c.contact_name, c.contact_phone);
+  const kind = isPlugSales(store.client.username) ? templateKindOf(c) : null;
   let lastDay = "";
 
   return (
@@ -236,7 +245,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
         <button onClick={onOpenProperties} title="Contact details" className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-panel2">
           <Avatar name={contact} size={30} />
           <div className="min-w-0">
-            <div className="flex items-center gap-2"><span className="truncate text-[14px] font-semibold">{contact}</span><StatusPill c={c} /></div>
+            <div className="flex items-center gap-2"><span className="truncate text-[14px] font-semibold">{contact}</span><StatusPill c={c} />{kind && <Badge color={kind.color}>{kind.label}</Badge>}</div>
             <div className="text-[11px] text-muted tabular-nums">+{c.contact_phone}</div>
           </div>
         </button>
@@ -295,6 +304,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
                   <MediaAttachment m={m} onOpen={(src, name, caption) => setLightbox({ src, name, caption })} />
                   {(m.metadata.reply_title ?? m.text) && <div className="whitespace-pre-wrap break-words">{m.metadata.reply_title ?? m.text}</div>}
                   <InteractivePreview m={m} />
+                  <TemplatePreview m={m} templates={store.templates} />
                   <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-muted">
                     <span title={fullDate(m.created_at)}>{clockTime(m.created_at)}</span>
                     {out && <StatusAudit m={m} />}

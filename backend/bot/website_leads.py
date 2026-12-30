@@ -180,6 +180,8 @@ def send_opening_template(doc: dict) -> tuple[bool, str]:
         return False, str(exc) or "WhatsApp template was not sent."
 
     try:
+        from backend.bot.services import template_inbox_metadata
+
         message = MessageRecord(
             id=f"msg:{short_id()}",
             client_id=account.client_id,
@@ -191,7 +193,7 @@ def send_opening_template(doc: dict) -> tuple[bool, str]:
             metadata={
                 "sent_by": "website_lead",
                 "website_lead_id": doc["id"],
-                "template": {"name": template.name, "language": template.language, "params": params},
+                "template": template_inbox_metadata(template, params),
                 "meta_response": meta_response,
             },
             status="sent",
@@ -209,6 +211,7 @@ def send_opening_template(doc: dict) -> tuple[bool, str]:
             direction="outgoing",
             contact_name=doc.get("name") or None,
             message_type="template",
+            template_name=template.name,
         )
         upsert_contact(
             account.id,

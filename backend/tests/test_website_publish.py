@@ -15,16 +15,21 @@ from backend.website_build.publish import publish_site
 from backend.website_build.site_names import hints_from_site, preferred_slug, slug_candidates, slug_from_website
 
 
-def test_hosting_platform_does_not_become_the_site_name():
-    assert slug_from_website("https://bhumika-clinic.vercel.app") == "bhumika-clinic"
-    assert slug_from_website("https://northwind-clinic.netlify.app/about") == "northwind-clinic"
-    assert slug_from_website("https://vercel.app") == ""
+def test_business_name_is_used_instead_of_the_host():
     assert preferred_slug(
         website_url="https://bhumika-clinic.vercel.app",
+        listing_name="Shree Bhumika Clinic",
         doctor_name="Dr. Ummed Kumar Meena",
-    ) == "bhumika-clinic"
-    assert preferred_slug(website_url="https://vercel.app", listing_name="Shree Bhumika Clinic") == "shree-bhumika-clinic"
-    assert "vercel" not in slug_candidates(website_url="https://bhumika-clinic.vercel.app", doctor_name="Dr Ummed")
+    ) == "shree-bhumika-clinic"
+    assert preferred_slug(
+        website_url="https://vercel.app",
+        listing_name="Shree Bhumika Clinic",
+    ) == "shree-bhumika-clinic"
+    assert preferred_slug(
+        website_url="https://www.drummed.in/",
+        listing_name="Shree Bhumika Clinic",
+        doctor_name="Dr. Ummed Kumar Meena",
+    ) == "shree-bhumika-clinic"
 
 
 def test_preview_url_uses_the_hostname_cloudflare_assigned():
@@ -33,14 +38,13 @@ def test_preview_url_uses_the_hostname_cloudflare_assigned():
     assert pages_preview_url("northwindclinic") == "https://northwindclinic.pages.dev/"
 
 
-def test_website_name_is_preferred():
-    assert slug_from_website("https://hip-and-knee-center.pages.dev/") == "hip-and-knee-center"
+def test_listing_name_is_preferred_over_the_website_host():
     assert slug_from_website("https://www.hipandkneecenter.in/about") == "hipandkneecenter"
     assert preferred_slug(
         website_url="https://hip-and-knee-center.pages.dev/",
         listing_name="Dr. Anuj Singh's Hip & Knee Centre",
         doctor_name="Dr. Anuj Singh",
-    ) == "hip-and-knee-center"
+    ) == "dr-anuj-singhs-hip-and-knee-centre"
 
 
 def test_gmb_name_is_used_when_website_is_missing():
@@ -57,10 +61,10 @@ def test_doctor_name_is_used_when_website_and_gmb_are_missing():
 def test_collision_candidates_stay_short():
     names = slug_candidates(
         website_url="https://hip-and-knee-center.pages.dev/",
+        listing_name="Dr. Anuj Singh's Hip & Knee Centre",
         doctor_name="Dr. Anuj Singh",
     )
-    assert names[0] == "hip-and-knee-center"
-    assert "hip-and-knee-center-singh" in names
+    assert names[0] == "dr-anuj-singhs-hip-and-knee-centre"
     assert "dr-anuj-singh" in names
     assert "dr-anuj" in names
     assert "dr-anuj-singh-singh" not in names
@@ -74,7 +78,7 @@ def test_site_hints_read_previous_website_from_site_info(tmp_path):
     )
     hints = hints_from_site(tmp_path)
     assert hints["website_url"] == "https://hip-and-knee-center.pages.dev/"
-    assert preferred_slug(**{key: hints[key] for key in ("website_url", "listing_name", "doctor_name")}) == "hip-and-knee-center"
+    assert preferred_slug(**{key: hints[key] for key in ("website_url", "listing_name", "doctor_name")}) == "dr-anuj-singhs-hip-and-knee-centre"
 
 
 def test_copy_site_files_keeps_html_and_images(tmp_path):

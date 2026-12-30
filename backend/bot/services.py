@@ -114,6 +114,10 @@ from backend.bot.storage import (
     get_conversation_by_id,
     get_conversation_for_contact,
     list_conversations,
+    template_names_by_phone,
+    customer_names_by_phone,
+    inbox_kind_from_templates,
+    is_plug_sales_other_phone,
     count_conversation_views,
     CONVERSATION_VIEWS,
     expire_stale_conversations,
@@ -4443,6 +4447,7 @@ _INBOX_METADATA_KEYS = {
     "options",
     "list_config",
     "template",
+    "template_name",
 }
 
 
@@ -4531,7 +4536,54 @@ def to_inbox_conversation(conversation: Conversation, call_counts: dict[str, int
     if "disposition" in out:
         out["disposition"] = canonical_disposition(out.get("disposition"))
     out["disposition_history"] = history_for_client(data.get("disposition_history"))
+    inferred = infer_last_template_name(conversation)
+    if inferred:
+        out["last_template_name"] = inferred
+    kind = (conversation.inbox_kind or "").strip() or None
+    plug_sales = _is_plug_sales_client(conversation.client_id)
+    if plug_sales and is_plug_sales_other_phone(conversation.contact_phone):
+        kind = None
+        out.pop("inbox_kind", None)
+        if not (out.get("contact_name") or "").strip():
+            inferred_name = customer_names_by_phone(conversation.client_id, [conversation.contact_phone]).get(conversation.contact_phone)
+            if inferred_name:
+                out["contact_name"] = inferred_name
+    elif plug_sales and (not kind or not (conversation.contact_name or "").strip()):
+        phones = [conversation.contact_phone]
+        if not kind:
+            names = template_names_by_phone(conversation.client_id, phones).get(conversation.contact_phone) or []
+            kind = inbox_kind_from_templates(names, inferred)
+        if not (out.get("contact_name") or "").strip():
+            inferred_name = customer_names_by_phone(conversation.client_id, phones).get(conversation.contact_phone)
+            if inferred_name:
+                out["contact_name"] = inferred_name
+    if kind:
+        out["inbox_kind"] = kind
+    elif plug_sales:
+        out["inbox_kind"] = None
     return out
+
+
+def _is_plug_sales_client(client_id: str | None) -> bool:
+    if not client_id:
+        return False
+    client = get_client_by_id(client_id)
+    return bool(client and (client.username or "").strip().lower() == "plugsales")
+
+
+def infer_last_template_name(conversation: Conversation) -> str | None:
+    """Template that last went to this chat, including older rows that only
+    stored the inbox preview `📋 template_name`."""
+    name = (conversation.last_template_name or "").strip()
+    if name:
+        return name
+    text = conversation.last_message_text or ""
+    if text.startswith("📋 "):
+        parsed = text[2:].strip()
+        return parsed or None
+    if "Plug SEO-GEO Agent" in text:
+        return "website_brief_start"
+    return None
 
 
 # Dedicated pool for Mongo change-stream polling. Sharing asyncio's default
@@ -4704,6 +4756,20 @@ def get_inbox_conversations(
         view=view,
     )
     counts = count_calls_by_conversation([c.id for c in conversations])
+    if _is_plug_sales_client(client_id):
+        phones = [c.contact_phone for c in conversations]
+        names_by_phone = template_names_by_phone(client_id, phones)
+        customer_names = customer_names_by_phone(client_id, phones)
+        for conversation in conversations:
+            inferred = infer_last_template_name(conversation)
+            conversation.inbox_kind = inbox_kind_from_templates(
+                names_by_phone.get(conversation.contact_phone) or [],
+                inferred,
+            )
+            if not (conversation.contact_name or "").strip():
+                conversation.contact_name = customer_names.get(conversation.contact_phone)
+            if is_plug_sales_other_phone(conversation.contact_phone):
+                conversation.inbox_kind = None
     return total, [to_inbox_conversation(c, counts) for c in conversations], count_conversation_views(client_id)
 
 
@@ -6548,6 +6614,86 @@ def render_template_body(components: list[dict[str, Any]], params: list[str] | N
     return _re.sub(r"{{\s*(\d+)\s*}}", _sub, body)
 
 
+def render_template_buttons(
+    components: list[dict[str, Any]],
+    params: list[str] | None = None,
+    *,
+    body_variable_count: int | None = None,
+    button_url_param: str | None = None,
+) -> list[dict[str, Any]]:
+    """Template buttons as the customer received them, with URL {{n}} filled.
+
+    URL-button {{1}} is the dynamic suffix, not BODY {{1}}. Pass
+    button_url_param when the send already split that suffix out; otherwise
+    the first param after the body variables is used.
+    """
+    import re as _re
+
+    values = [str(item) for item in (params or [])]
+    body_count = body_variable_count
+    if body_count is None:
+        body_count = 0
+        for comp in components or []:
+            if str(comp.get("type", "")).upper() == "BODY":
+                nums = [int(n) for n in _re.findall(r"{{\s*(\d+)\s*}}", comp.get("text", "") or "")]
+                body_count = max(nums) if nums else 0
+                break
+    suffix = None if button_url_param is None else str(button_url_param)
+    if suffix is None and len(values) > int(body_count or 0):
+        suffix = values[int(body_count or 0)]
+
+    def _fill_url(url: str) -> str:
+        def _sub(match: "_re.Match[str]") -> str:
+            if suffix is not None:
+                return suffix
+            idx = int(match.group(1)) - 1
+            return values[idx] if 0 <= idx < len(values) else match.group(0)
+
+        return _re.sub(r"{{\s*(\d+)\s*}}", _sub, url)
+
+    buttons: list[dict[str, Any]] = []
+    for comp in components or []:
+        if str(comp.get("type", "")).upper() != "BUTTONS":
+            continue
+        for button in comp.get("buttons") or []:
+            if not isinstance(button, dict):
+                continue
+            item: dict[str, Any] = {
+                "type": str(button.get("type") or "").upper(),
+                "text": str(button.get("text") or ""),
+            }
+            url = button.get("url")
+            if url:
+                item["url"] = _fill_url(str(url))
+            phone = button.get("phone_number")
+            if phone:
+                item["phone_number"] = str(phone)
+            if item["text"] or item.get("url") or item.get("phone_number"):
+                buttons.append(item)
+    return buttons
+
+
+def template_inbox_metadata(
+    template: Any,
+    params: list[str] | None = None,
+    *,
+    button_url_param: str | None = None,
+) -> dict[str, Any]:
+    """Inbox metadata for a sent template, including the buttons staff should see."""
+    values = list(params or [])
+    return {
+        "name": template.name,
+        "language": template.language,
+        "params": values,
+        "buttons": render_template_buttons(
+            template.components,
+            values,
+            body_variable_count=getattr(template, "body_variable_count", None),
+            button_url_param=button_url_param,
+        ),
+    }
+
+
 def _coerce_category(value: str | None) -> str:
     v = (value or "UTILITY").upper()
     return v if v in ("MARKETING", "UTILITY", "AUTHENTICATION") else "UTILITY"
@@ -6705,11 +6851,7 @@ def send_test_template(account_id: str, template_id: str, client_id: str,
             text=render_template_body(template.components, provided),
             metadata={
                 "sent_by": "template",
-                "template": {
-                    "name": template.name,
-                    "language": template.language,
-                    "params": provided,
-                },
+                "template": template_inbox_metadata(template, provided),
             },
             status="created",
         )
@@ -6722,6 +6864,7 @@ def send_test_template(account_id: str, template_id: str, client_id: str,
             text=f"📋 {template.name}",
             direction="outgoing",
             message_type="template",
+            template_name=template.name,
         )
     except Exception as error:
         print(f"TEMPLATE INBOX RECORD ERROR ({template.name} -> {to_phone}): {error}")
@@ -7113,11 +7256,14 @@ def _send_one_broadcast_recipient(broadcast: Broadcast, account: WhatsAppAccount
         metadata={
             "sent_by": "broadcast",
             "broadcast_id": broadcast.id,
-            "template": {
-                "name": broadcast.template_name,
-                "language": broadcast.template_language,
-                "params": recipient.params,
-            },
+            "template": (
+                template_inbox_metadata(tmpl, recipient.params)
+                if tmpl else {
+                    "name": broadcast.template_name,
+                    "language": broadcast.template_language,
+                    "params": recipient.params,
+                }
+            ),
             "meta_message_id": meta_message_id,
             "meta_response": meta_response,
         },
@@ -7131,6 +7277,7 @@ def _send_one_broadcast_recipient(broadcast: Broadcast, account: WhatsAppAccount
         text=f"📋 {broadcast.template_name}",
         direction="outgoing",
         message_type="template",
+        template_name=broadcast.template_name,
     )
     finalize_recipient_send(recipient.id, "sent", meta_message_id=meta_message_id)
     bump_broadcast_counts(broadcast.id, pending=-1, sent=1)

@@ -485,6 +485,8 @@ class Conversation(BaseModel):
     # Deliberately NOT cleared by an agent's follow-up text.
     awaiting_template_reply: bool = False
     last_template_at: Optional[datetime] = None
+    last_template_name: Optional[str] = None
+    inbox_kind: Optional[str] = None
 
     resolved_at: Optional[datetime] = None
     resolved_by: Optional[Literal["auto", "agent"]] = None

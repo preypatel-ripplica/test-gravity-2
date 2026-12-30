@@ -68,11 +68,11 @@ def test_send_uses_plug_sales_and_returns_meta_id(monkeypatch):
     monkeypatch.setattr(api, "list_whatsapp_accounts_for_client", lambda client_id: [_account()])
     monkeypatch.setattr(api, "get_template", lambda account_id, name, language: _template())
     monkeypatch.setattr(api, "list_templates_for_account", lambda account_id: [])
-    monkeypatch.setattr(
-        api,
-        "send_whatsapp_template_message",
-        lambda *args, **kwargs: {"messages": [{"id": "wamid.1"}]},
-    )
+    def fake_send(phone_number_id, to_phone, template_name, language, body_params, access_token, **kwargs):
+        recorded["to"] = to_phone
+        return {"messages": [{"id": "wamid.1"}]}
+
+    monkeypatch.setattr(api, "send_whatsapp_template_message", fake_send)
     monkeypatch.setattr(api, "_record_send", lambda *args, **kwargs: recorded.setdefault("ok", True))
 
     result = send_plug_sales_template(WhatsAppTemplateSendIn(
@@ -82,6 +82,7 @@ def test_send_uses_plug_sales_and_returns_meta_id(monkeypatch):
     ))
 
     assert result["sent"] is True
+    assert recorded["to"] == "919876543210"
     assert result["mobile_number"] == "919876543210"
     assert result["params"] == ["Riya"]
     assert result["meta_message_id"] == "wamid.1"
@@ -137,7 +138,7 @@ def test_new_lead_update_maps_workify_params(monkeypatch):
     ))
 
     assert result["sent"] is True
-    assert sent["to"] == "918238899373"
+    assert sent["to"] == "918287693429"
     assert sent["template_name"] == "new_lead_update"
     assert sent["language"] == "en"
     assert sent["params"] == ["Meta", "Prey Patel", "8238899373"]
@@ -193,11 +194,99 @@ def test_pick_slot_msg_maps_body_and_button(monkeypatch):
     ))
 
     assert result["sent"] is True
-    assert sent["to"] == "918238899373"
+    assert sent["to"] == "919876543210"
     assert sent["template_name"] == "pick_slot_msg"
     assert sent["params"] == ["Himanshu", "499"]
     assert sent["button_url_param"] == "confirmed?token=601bfe2a-b1c4-43a6-8ec4-9cef416b7cbc"
     assert sent["button_index"] == 0
+
+
+def test_pick_slot_catalog_keeps_the_url_button():
+    from backend.bot.whatsapp_template_api import TEMPLATE_CATALOG, _catalog_template
+
+    template = _catalog_template(_account(), TEMPLATE_CATALOG["pick_slot_msg"])
+    buttons = next(comp["buttons"] for comp in template.components if comp["type"] == "BUTTONS")
+    assert buttons == [{"type": "URL", "text": "Pick Slot", "url": "https://plug.ripplica.com/{{1}}"}]
+
+
+def test_render_template_buttons_fills_the_pick_slot_url():
+    from backend.bot.services import render_template_buttons, template_inbox_metadata
+
+    template = _template(
+        name="pick_slot_msg",
+        body_variable_count=2,
+        components=[
+            {"type": "BODY", "text": "Hi {{1}}, your {{2}} consult is confirmed."},
+            {"type": "BUTTONS", "buttons": [
+                {"type": "URL", "text": "Pick Slot", "url": "https://plug.ripplica.com/{{1}}"},
+            ]},
+        ],
+    )
+    params = ["Himanshu", "499", "confirmed?token=601bfe2a-b1c4-43a6-8ec4-9cef416b7cbc"]
+    assert render_template_buttons(template.components, params, body_variable_count=2) == [{
+        "type": "URL",
+        "text": "Pick Slot",
+        "url": "https://plug.ripplica.com/confirmed?token=601bfe2a-b1c4-43a6-8ec4-9cef416b7cbc",
+    }]
+    stored = template_inbox_metadata(template, params)
+    assert stored["buttons"][0]["url"].endswith("confirmed?token=601bfe2a-b1c4-43a6-8ec4-9cef416b7cbc")
+
+
+def test_inbox_infers_the_last_template_name_from_the_preview():
+    from backend.bot.models import Conversation
+    from backend.bot.services import infer_last_template_name, to_inbox_conversation
+
+    conversation = Conversation(
+        id="conv-1",
+        client_id="client-sales",
+        whatsapp_account_id="wa-sales",
+        contact_phone="919876543210",
+        last_message_text="📋 pick_slot_msg",
+        awaiting_template_reply=True,
+    )
+    assert infer_last_template_name(conversation) == "pick_slot_msg"
+    payload = to_inbox_conversation(conversation, call_counts={})
+    assert payload["last_template_name"] == "pick_slot_msg"
+
+    website = conversation.model_copy(update={
+        "last_message_text": "Hi SEO,\n\nThis is Plug. Your payment for the Plug SEO-GEO Agent + free website is confirmed.",
+    })
+    assert infer_last_template_name(website) == "website_brief_start"
+
+
+def test_template_params_supply_the_crm_customer_name():
+    from backend.bot.storage import customer_name_from_template_message, customer_name_from_template_params
+
+    assert customer_name_from_template_params("pick_slot_msg", ["Nitin", "Rs 199", "confirmed?token=abc"]) == "Nitin"
+    assert customer_name_from_template_params("slot_confirmation", ["Abhi", "Wed, 30 Dec at 6:20 PM", "https://meet.google.com/xyz"]) == "Abhi"
+    assert customer_name_from_template_params("new_lead_update", ["website", "Nitin", "918755407909"]) is None
+    assert customer_name_from_template_message({
+        "text": "Hi Test User,\n\nCongrats for choosing Plug.",
+        "metadata": {"template_name": "pick_slot_msg"},
+    }) == "Test User"
+
+
+def test_plug_sales_test_chats_stay_in_other():
+    from backend.bot.storage import is_plug_sales_other_phone
+
+    assert is_plug_sales_other_phone("918238899373")
+    assert is_plug_sales_other_phone("919599245239")
+    assert is_plug_sales_other_phone("918826027282")
+    assert is_plug_sales_other_phone("919000095011")
+    assert is_plug_sales_other_phone("8787878787")
+    assert not is_plug_sales_other_phone("917062035381")
+    assert not is_plug_sales_other_phone("918755407909")
+
+
+def test_website_chats_stay_on_onboarding_until_the_first_blog_update():
+    from backend.bot.storage import inbox_kind_from_templates, next_inbox_kind
+
+    assert inbox_kind_from_templates(["website_brief_start"]) == "website_brief_start"
+    assert inbox_kind_from_templates(["website_brief_start", "pick_slot_msg"]) == "website_brief_start"
+    assert inbox_kind_from_templates(["website_brief_start", "plug_blog_update"]) == "plug_blog_update"
+    assert next_inbox_kind("website_brief_start", "pick_slot_msg") == "website_brief_start"
+    assert next_inbox_kind("website_brief_start", "plug_blog_update") == "plug_blog_update"
+    assert next_inbox_kind("plug_blog_update", "website_brief_start") == "plug_blog_update"
 
 
 def test_pick_slot_msg_requires_the_button_suffix(monkeypatch):
@@ -278,7 +367,7 @@ def test_slot_confirmation_maps_workify_params(monkeypatch):
     ))
 
     assert result["sent"] is True
-    assert sent["to"] == "918238899373"
+    assert sent["to"] == "919876543210"
     assert sent["template_name"] == "slot_confirmation"
     assert sent["language"] == "en"
     assert sent["params"] == ["Himanshu", "3:30 pm today", "https://meet.google.com/dyp-ihgt-hyd"]

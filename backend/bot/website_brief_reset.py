@@ -79,6 +79,7 @@ def _send_opening(lead: dict) -> str:
             "template_name": website_brief.TEMPLATE_NAME,
             "template_id": website_brief.TEMPLATE_ID,
             "meta_message_id": meta_id,
+            "template": website_brief._template_inbox_record(account, [first]),
         },
         status="sent",
         created_at=now_utc(),
@@ -93,6 +94,7 @@ def _send_opening(lead: dict) -> str:
         direction="outgoing",
         contact_name=(lead.get("contact") or {}).get("name"),
         message_type="template",
+        template_name=website_brief.TEMPLATE_NAME,
     )
     conversation = get_conversation_for_contact(account.id, phone)
     if conversation:

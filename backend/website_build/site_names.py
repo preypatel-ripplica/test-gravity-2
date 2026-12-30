@@ -8,41 +8,6 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-_PLATFORM_SUFFIXES = (
-    ".vercel.app",
-    ".netlify.app",
-    ".herokuapp.com",
-    ".onrender.com",
-    ".firebaseapp.com",
-    ".azurewebsites.net",
-    ".amplifyapp.com",
-    ".github.io",
-    ".pages.dev",
-    ".web.app",
-    ".workers.dev",
-    ".fly.dev",
-    ".surge.sh",
-)
-_BLOCKED_SLUGS = {
-    "amplifyapp",
-    "app",
-    "azurewebsites",
-    "cloudflare",
-    "firebase",
-    "firebaseapp",
-    "github",
-    "google",
-    "heroku",
-    "herokuapp",
-    "netlify",
-    "onrender",
-    "pages",
-    "surge",
-    "vercel",
-    "web",
-    "workers",
-    "www",
-}
 _COMMON_TLDS = {"com", "in", "org", "net", "co", "io", "ai", "dev", "info", "biz"}
 _SECOND_LEVEL = {"co", "com", "org", "net", "ac", "gov"}
 
@@ -53,14 +18,8 @@ def slug_part(value: str) -> str:
     return re.sub(r"-{2,}", "-", slug)[:58].strip("-")
 
 
-def _usable_slug(value: str) -> str:
-    slug = slug_part(value)
-    if not slug or slug in _BLOCKED_SLUGS:
-        return ""
-    return slug
-
-
 def slug_from_website(url: str) -> str:
+    """Last-resort slug from a customer domain. Business names are preferred."""
     raw = (url or "").strip()
     if not raw:
         return ""
@@ -69,17 +28,14 @@ def slug_from_website(url: str) -> str:
     host = (urlparse(raw).hostname or "").casefold().removeprefix("www.")
     if not host:
         return ""
-    for suffix in _PLATFORM_SUFFIXES:
-        if host == suffix.removeprefix(".") or host.endswith(suffix):
-            return _usable_slug(host[: -len(suffix)])
     parts = [part for part in host.split(".") if part]
     if not parts:
         return ""
     if len(parts) >= 3 and parts[-2] in _SECOND_LEVEL:
-        return _usable_slug(parts[-3])
+        return slug_part(parts[-3])
     if len(parts) >= 2 and (parts[-1] in _COMMON_TLDS or len(parts[-1]) <= 3):
-        return _usable_slug(parts[-2])
-    return _usable_slug(parts[0])
+        return slug_part(parts[0] if len(parts) >= 3 else parts[-2])
+    return slug_part(parts[0])
 
 
 def doctor_slug(name: str) -> str:
@@ -101,13 +57,13 @@ def without_surname(name: str) -> str:
 
 
 def preferred_slug(*, website_url: str = "", listing_name: str = "", doctor_name: str = "") -> str:
-    website = slug_from_website(website_url)
-    if website:
-        return website
     listing = slug_part(listing_name)
     if listing:
         return listing
-    return doctor_slug(doctor_name) or "clinic"
+    doctor = doctor_slug(doctor_name)
+    if doctor:
+        return doctor
+    return slug_from_website(website_url) or "clinic"
 
 
 def slug_candidates(*, website_url: str = "", listing_name: str = "", doctor_name: str = "") -> list[str]:
@@ -119,6 +75,7 @@ def slug_candidates(*, website_url: str = "", listing_name: str = "", doctor_nam
     doctor = doctor_slug(doctor_name)
     surname = surname_slug(doctor_name)
     short_doctor = without_surname(doctor_name)
+    website = slug_from_website(website_url)
     candidates = [preferred]
     if surname and surname not in preferred:
         candidates.append(f"{preferred}-{surname}"[:58].strip("-"))
@@ -126,12 +83,14 @@ def slug_candidates(*, website_url: str = "", listing_name: str = "", doctor_nam
         candidates.append(doctor)
     if short_doctor:
         candidates.append(short_doctor)
+    if website:
+        candidates.append(website)
     if doctor and surname and not doctor.endswith("-" + surname):
         candidates.append(f"{doctor}-{surname}"[:58].strip("-"))
     seen: set[str] = set()
     unique: list[str] = []
     for item in candidates:
-        slug = _usable_slug(item)
+        slug = slug_part(item)
         if slug and slug not in seen:
             seen.add(slug)
             unique.append(slug)

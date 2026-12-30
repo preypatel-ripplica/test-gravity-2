@@ -23,9 +23,11 @@ from fastapi import Header, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from backend.bot.models import MessageRecord, Template, WhatsAppAccount
-from backend.bot.services import render_template_body
+from backend.bot.services import render_template_body, template_inbox_metadata
 from backend.bot.storage import (
+    customer_name_from_template_params,
     get_client_by_username,
+    get_conversation_for_contact,
     get_template,
     list_templates_for_account,
     list_whatsapp_accounts_for_client,
@@ -67,6 +69,9 @@ TEMPLATE_CATALOG: dict[str, dict[str, Any]] = {
         "params": ("name", "amount", "button_url"),
         "body_variable_count": 2,
         "button_url_index": 0,
+        "buttons": [
+            {"type": "URL", "text": "Pick Slot", "url": "https://plug.ripplica.com/{{1}}"},
+        ],
         "body": (
             "Hi {{1}},\n\n"
             "Congrats for choosing Plug. Your {{2}} consult is confirmed.\n"
@@ -167,6 +172,9 @@ def _sales_account() -> WhatsAppAccount:
 
 
 def _catalog_template(account: WhatsAppAccount, spec: dict[str, Any]) -> Template:
+    components: list[dict[str, Any]] = [{"type": "BODY", "text": spec["body"]}]
+    if spec.get("buttons"):
+        components.append({"type": "BUTTONS", "buttons": list(spec["buttons"])})
     return Template(
         id=f"catalog:{spec['name']}",
         client_id=account.client_id,
@@ -175,7 +183,7 @@ def _catalog_template(account: WhatsAppAccount, spec: dict[str, Any]) -> Templat
         name=spec["name"],
         language=spec["language"],
         category=spec["category"],
-        components=[{"type": "BODY", "text": spec["body"]}],
+        components=components,
         body_variable_count=int(spec.get("body_variable_count") or len(spec["params"])),
         status="APPROVED",
         meta_template_id=spec.get("meta_template_id"),
@@ -274,11 +282,7 @@ def _record_send(
         text=render_template_body(template.components, params),
         metadata={
             "sent_by": "whatsapp_template_api",
-            "template": {
-                "name": template.name,
-                "language": template.language,
-                "params": params,
-            },
+            "template": template_inbox_metadata(template, params),
             "meta_response": meta_response,
         },
         status="sent",
@@ -288,18 +292,25 @@ def _record_send(
         message.metadata["meta_message_id"] = meta_messages[0]["id"]
     save_message(message)
     update_message_after_send(message.id, "sent", message.metadata)
+    existing = get_conversation_for_contact(account.id, phone)
+    contact_name = ((existing.contact_name if existing else None) or "").strip() or customer_name_from_template_params(
+        template.name, params
+    )
     upsert_conversation_on_message(
         client_id=account.client_id,
         whatsapp_account_id=account.id,
         contact_phone=phone,
         text=f"📋 {template.name}",
         direction="outgoing",
+        contact_name=contact_name,
         message_type="template",
+        template_name=template.name,
     )
     upsert_contact(
         account.id,
         account.client_id,
         phone,
+        name=contact_name,
         source="api",
     )
 
@@ -312,7 +323,7 @@ def send_plug_sales_template(body: WhatsAppTemplateSendIn) -> dict:
     body_params, button_url_param = _split_send_params(template, params)
     meta_response = send_whatsapp_template_message(
         account.phone_number_id,
-        "918238899373",
+        phone,
         template.name,
         template.language,
         body_params or None,

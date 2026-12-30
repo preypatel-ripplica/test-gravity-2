@@ -707,6 +707,7 @@ def upsert_conversation_on_message(
     contact_name: str | None = None,
     referral: dict | None = None,
     message_type: str = "text",
+    template_name: str | None = None,
 ) -> Conversation:
     """One conversation exists per (whatsapp_account_id, contact_phone).
 
@@ -738,6 +739,22 @@ def upsert_conversation_on_message(
     else:
         set_fields["awaiting_template_reply"] = True
         set_fields["last_template_at"] = current_time
+        name = (template_name or "").strip()
+        if not name and isinstance(text, str) and text.startswith("📋 "):
+            name = text[2:].strip()
+        if name:
+            set_fields["last_template_name"] = name
+            existing = conversations_collection.find_one(
+                {
+                    "whatsapp_account_id": whatsapp_account_id,
+                    "contact_phone": contact_phone,
+                },
+                {"inbox_kind": 1},
+            )
+            set_fields["inbox_kind"] = next_inbox_kind(
+                (existing or {}).get("inbox_kind"),
+                name,
+            )
 
     if contact_name:
         set_fields["contact_name"] = contact_name
@@ -945,6 +962,148 @@ def list_conversations(
         for document in conversations_collection.aggregate(pipeline)
     ]
     return total, items
+
+
+def next_inbox_kind(current: str | None, template_name: str) -> str:
+    """Plug-sales inbox group. Website chats stay on onboarding until the first
+    blog update, then stay on Website blog."""
+    if template_name == "plug_blog_update" or current == "plug_blog_update":
+        return "plug_blog_update"
+    if template_name == "website_brief_start" or current == "website_brief_start":
+        return "website_brief_start"
+    return template_name
+
+
+def template_name_from_message(document: dict[str, Any]) -> str | None:
+    metadata = document.get("metadata") or {}
+    template = metadata.get("template") if isinstance(metadata.get("template"), dict) else {}
+    name = (template.get("name") or metadata.get("template_name") or "").strip()
+    if name:
+        return name
+    text = document.get("text") or ""
+    if "Plug SEO-GEO Agent" in text:
+        return "website_brief_start"
+    if isinstance(text, str) and text.startswith("📋 "):
+        parsed = text[2:].strip()
+        return parsed or None
+    return None
+
+
+def usable_customer_name(value: Any) -> str | None:
+    """A display name from a template param. Phone numbers and team greetings
+    are not customer names."""
+    name = str(value or "").strip()
+    if not name or name.lower() == "team":
+        return None
+    if name.lower().startswith("http"):
+        return None
+    if re.fullmatch(r"[\d\s+\-()]+", name) and len(re.sub(r"\D", "", name)) >= 8:
+        return None
+    return name
+
+
+def customer_name_from_template_message(document: dict[str, Any]) -> str | None:
+    """Customer name already used in a Plug-sales template, usually Hi {{1}}."""
+    template_name = template_name_from_message(document) or ""
+    if template_name == "new_lead_update":
+        return None
+    metadata = document.get("metadata") or {}
+    template = metadata.get("template") if isinstance(metadata.get("template"), dict) else {}
+    params = template.get("params") if isinstance(template.get("params"), list) else []
+    if params:
+        named = usable_customer_name(params[0])
+        if named:
+            return named
+    text = str(document.get("text") or "").strip()
+    match = re.match(r"^Hi\s+([^,\n]+),", text, re.I)
+    if match:
+        return usable_customer_name(match.group(1))
+    return None
+
+
+def customer_name_from_template_params(template_name: str | None, params: list[str] | None) -> str | None:
+    return customer_name_from_template_message({
+        "metadata": {
+            "template_name": template_name,
+            "template": {"name": template_name, "params": list(params or [])},
+        },
+    })
+
+
+def template_names_by_phone(client_id: str, phones: list[str]) -> dict[str, list[str]]:
+    names: dict[str, list[str]] = {phone: [] for phone in phones}
+    if not phones:
+        return names
+    for document in messages_collection.find(
+        {
+            "client_id": client_id,
+            "contact_phone": {"$in": phones},
+            "message_type": "template",
+        },
+        {"contact_phone": 1, "text": 1, "metadata.template.name": 1, "metadata.template_name": 1},
+    ):
+        phone = document.get("contact_phone")
+        name = template_name_from_message(document)
+        if phone in names and name:
+            names[phone].append(name)
+    return names
+
+
+def customer_names_by_phone(client_id: str, phones: list[str]) -> dict[str, str]:
+    names: dict[str, str] = {}
+    if not phones:
+        return names
+    for document in messages_collection.find(
+        {
+            "client_id": client_id,
+            "contact_phone": {"$in": phones},
+            "message_type": "template",
+        },
+        {
+            "contact_phone": 1,
+            "text": 1,
+            "created_at": 1,
+            "metadata.template.name": 1,
+            "metadata.template.params": 1,
+            "metadata.template_name": 1,
+        },
+    ).sort("created_at", 1):
+        phone = document.get("contact_phone")
+        name = customer_name_from_template_message(document)
+        if phone in phones and name:
+            names[phone] = name
+    return names
+
+
+# Plug-sales chats used for internal testing. They stay in Other even if a
+# website or consult template was sent to them.
+PLUG_SALES_OTHER_PHONES = frozenset({
+    "918238899373",  # Prey Patel
+    "919599245239",  # aditya_test
+    "918826027282",  # Bhavesh
+    "919000095011",  # SEO Test
+    "918787878787",  # 8787878787
+})
+
+
+def is_plug_sales_other_phone(phone: str | None) -> bool:
+    digits = re.sub(r"\D", "", phone or "")
+    if not digits:
+        return False
+    if digits in PLUG_SALES_OTHER_PHONES:
+        return True
+    tail = digits[-10:]
+    return any(stored.endswith(tail) for stored in PLUG_SALES_OTHER_PHONES)
+
+
+def inbox_kind_from_templates(names: list[str], fallback: str | None = None) -> str | None:
+    if "plug_blog_update" in names:
+        return "plug_blog_update"
+    if "website_brief_start" in names:
+        return "website_brief_start"
+    if names:
+        return names[-1]
+    return fallback
 
 
 def set_conversation_status(
