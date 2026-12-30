@@ -13815,6 +13815,30 @@ a:hover .all-tracker-open-tab {
     cursor: pointer;
 }
 
+.review-player.is-buffering video {
+    opacity: 0;
+}
+
+.review-player-buffering {
+    position: absolute;
+    inset: 0;
+    z-index: 4;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #000;
+    pointer-events: none;
+}
+
+.review-player-spinner {
+    width: 42px;
+    height: 42px;
+    border-radius: 50%;
+    border: 3px solid rgba(255, 255, 255, 0.28);
+    border-top-color: #fff;
+    animation: public-share-spin 0.8s linear infinite;
+}
+
 .review-player-bigplay i {
     margin-left: 3px;
     font-size: 22px;
@@ -13825,7 +13849,7 @@ a:hover .all-tracker-open-tab {
     right: 0;
     bottom: 0;
     left: 0;
-    z-index: 3;
+    z-index: 5;
     display: flex;
     align-items: center;
     gap: 8px;

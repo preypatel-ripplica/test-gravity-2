@@ -150,14 +150,14 @@ def test_direction_must_be_approved_before_build(tmp_path, monkeypatch):
     assert "Jaipur" in home
 
 
-def test_ready_lead_now_needs_a_brief():
-    assert next_need(_ready_lead()) == "brief"
+def test_ready_lead_now_needs_a_build():
+    assert next_need(_ready_lead()) == "build"
 
 
-def test_confirmed_lead_without_a_design_reference_needs_a_brief():
+def test_confirmed_lead_without_a_design_reference_needs_a_build():
     lead = _ready_lead(design={})
     lead["whatsapp"]["resources_done"] = True
-    assert next_need(lead) == "brief"
+    assert next_need(lead) == "build"
 
 
 def test_local_file_attach_stays_off_whatsapp(tmp_path, monkeypatch):
@@ -207,17 +207,20 @@ def test_local_preview_serves_attached_media(tmp_path, monkeypatch):
         stop_local_previews()
 
 
-def test_build_tools_do_not_start_before_continue(monkeypatch):
+def test_build_starts_after_facts_are_confirmed(monkeypatch):
     store = _Leads(_ready_lead())
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
-    compiled = _run_tool(store.doc, "compile_site_brief", {}, "")
-    assert '"ok": true' in compiled
-    proposed = _run_tool(store.doc, "propose_direction", {}, "")
-    assert "modern" in proposed
-    refused = _run_tool(store.doc, "approve_direction", {}, "make the header blue")
-    assert "has not agreed" in refused
-    started = _run_tool(store.doc, "start_build", {}, "continue")
-    assert "has not approved" in started
+    started = {}
+
+    def fake_start(lead_id, notify=None, resume=False):
+        started["lead_id"] = lead_id
+        return {"ok": True, "status": "building", "started": True}
+
+    monkeypatch.setattr("backend.website_build.jobs.start_build_job", fake_start)
+    result = json.loads(_run_tool(store.doc, "start_build", {}, "ok"))
+    assert result["ok"] is True
+    assert result["status"] == "building"
+    assert started["lead_id"] == "wlead:buildtest"
 
 
 def test_brief_reads_services_from_source_excerpt():
@@ -382,3 +385,96 @@ def test_missing_html_retry_starts_a_new_gpt_request(tmp_path, monkeypatch):
     _retry_or_fail(lead["id"], "GPT HTML request failed.", None)
     assert starts["count"] == 1
     assert store.doc["build"]["gpt_response_id"] == "resp_html_retry"
+
+
+def test_pending_changes_start_one_revision_before_the_preview(tmp_path, monkeypatch):
+    from backend.website_build.gpt_html import build_revision_prompt
+    from backend.website_build.jobs import _maybe_revise_or_publish
+
+    monkeypatch.setenv("WEBSITE_PREVIEW_DIR", str(tmp_path))
+    monkeypatch.setenv("WEBSITE_PUBLISH", "0")
+    lead = _ready_lead()
+    compiled = compile_lead_brief(lead)
+    lead["build"] = compiled["fields"]["build"]
+    lead["build"]["status"] = "building"
+    lead["build"]["phase"] = "initial"
+    lead["build"]["approved"] = True
+    lead["build"]["pending_changes"] = ["Make the header blue", "Use the new logo"]
+    brief = lead["build"]["brief"]
+    _write_fake_site(brief, tmp_path / "wlead_buildtest" / "out")
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    starts = {"count": 0, "prompt": ""}
+    notices = []
+
+    def fake_prepare(brief, out_dir, changes):
+        starts["prompt"] = build_revision_prompt(brief, changes, [], {"index.html": "<html>Home</html>"})
+        return {"images": [], "prompt": starts["prompt"], "files": ["index.html"]}
+
+    def fake_start(prompt):
+        starts["count"] += 1
+        starts["prompt"] = prompt
+        return "resp_html_revision"
+
+    monkeypatch.setattr("backend.website_build.jobs.prepare_revision_dir", fake_prepare)
+    monkeypatch.setattr("backend.website_build.jobs.start_html_response", fake_start)
+    monkeypatch.setattr("backend.website_build.jobs._localize_brief_media", lambda lead, brief: brief)
+    _maybe_revise_or_publish(store.doc, lambda lead_id, text, handoff: notices.append(text))
+    assert starts["count"] == 1
+    assert "Make the header blue" in starts["prompt"]
+    assert "Use the new logo" in starts["prompt"]
+    assert store.doc["build"]["phase"] == "revision"
+    assert store.doc["build"]["gpt_response_id"] == "resp_html_revision"
+    assert notices == []
+
+
+def test_change_during_publish_is_kept_for_the_revision(tmp_path, monkeypatch):
+    from backend.website_build.gpt_html import build_revision_prompt
+    from backend.website_build.jobs import _publish_existing
+
+    monkeypatch.setenv("WEBSITE_PREVIEW_DIR", str(tmp_path))
+    monkeypatch.setenv("WEBSITE_PUBLISH", "0")
+    lead = _ready_lead()
+    compiled = compile_lead_brief(lead)
+    lead["build"] = compiled["fields"]["build"]
+    lead["build"]["status"] = "building"
+    lead["build"]["phase"] = "initial"
+    lead["build"]["approved"] = True
+    brief = lead["build"]["brief"]
+    _write_fake_site(brief, tmp_path / "wlead_buildtest" / "out")
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    starts = {"count": 0, "prompt": ""}
+    notices = []
+
+    def fake_finish(lead, brief, build):
+        published = dict(build)
+        store.doc["build"]["pending_changes"] = ["Make the header blue"]
+        published.update({
+            "status": "preview_ready",
+            "preview_url": "https://northwind.pages.dev/",
+        })
+        return {
+            "ok": True,
+            "preview_url": published["preview_url"],
+            "fields": {"build": published, "last_step": "preview"},
+        }
+
+    def fake_prepare(brief, out_dir, changes):
+        starts["prompt"] = build_revision_prompt(brief, changes, [], {"index.html": "<html>Home</html>"})
+        return {"images": [], "prompt": starts["prompt"], "files": ["index.html"]}
+
+    def fake_start(prompt):
+        starts["count"] += 1
+        starts["prompt"] = prompt
+        return "resp_html_revision"
+
+    monkeypatch.setattr("backend.website_build.jobs.finish_lead_build", fake_finish)
+    monkeypatch.setattr("backend.website_build.jobs.prepare_revision_dir", fake_prepare)
+    monkeypatch.setattr("backend.website_build.jobs.start_html_response", fake_start)
+    monkeypatch.setattr("backend.website_build.jobs._localize_brief_media", lambda lead, brief: brief)
+    _publish_existing(store.doc, lambda lead_id, text, handoff: notices.append(text))
+    assert starts["count"] == 1
+    assert "Make the header blue" in starts["prompt"]
+    assert store.doc["build"]["phase"] == "revision"
+    assert notices == []

@@ -58,6 +58,10 @@ export interface Conversation {
    * "Template msg." tab; an agent's follow-up text does NOT clear it. */
   awaiting_template_reply: boolean;
   last_template_at?: string | null;
+  /** Last outbound template name. Used to tell Plug-sales customer kinds apart. */
+  last_template_name?: string | null;
+  /** Plug-sales inbox group. Website chats stay here until the first blog update. */
+  inbox_kind?: string | null;
   unread_count: number;
   resolved_at: string | null;
   resolved_by: "auto" | "agent" | null;
@@ -111,7 +115,8 @@ export interface StatusHistoryEntry {
 }
 export interface MessageMetadata {
   sent_by?: SentBy;
-  template?: { name: string; language: string; params: string[] };
+  template?: { name: string; language: string; params: string[]; buttons?: TemplateButton[] };
+  template_name?: string;
   broadcast_id?: string;
   options?: ListOption[];
   list_config?: { button_text?: string; sections: ListSection[] };
@@ -148,7 +153,14 @@ export interface TemplateComponent {
   format?: "TEXT" | "IMAGE" | "DOCUMENT";
   text?: string;
   example?: { body_text?: string[][]; header_text?: string[] };
-  buttons?: { type: string; text: string; url?: string }[];
+  buttons?: TemplateButton[];
+}
+
+export interface TemplateButton {
+  type: string;
+  text: string;
+  url?: string;
+  phone_number?: string;
 }
 
 export interface Template {

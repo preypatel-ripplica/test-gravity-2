@@ -257,6 +257,57 @@ def _openai_client():
     return OpenAI(api_key=OPENAI_API_KEY, timeout=60, max_retries=0)
 
 
+def _current_html_files(brief: dict, out_dir: Path) -> dict[str, str]:
+    files: dict[str, str] = {}
+    for name in required_files(brief):
+        path = Path(out_dir) / name
+        if path.is_file():
+            files[name] = path.read_text(encoding="utf-8")
+    return files
+
+
+def build_revision_prompt(
+    brief: dict,
+    changes: list[str],
+    images: list[dict[str, str]] | None = None,
+    files: dict[str, str] | None = None,
+) -> str:
+    payload = site_payload(brief, None, images)
+    notes = [" ".join(str(item).split()) for item in changes if str(item).strip()]
+    file_blob = "\n\n".join(
+        f"===FILE: {name}===\n{html}" for name, html in (files or {}).items()
+    )
+    required = "\n".join(f"- {name}" for name in payload["required_files"])
+    return (
+        "Update this existing website. Apply every customer change below in one pass.\n"
+        "Keep the same pages, facts, header, footer, and overall design unless a change asks otherwise.\n"
+        "Use any new local image files that are listed.\n"
+        "Return every required HTML file, using the ===FILE: name=== markers.\n"
+        f"Required files:\n{required}\n\n"
+        "Customer changes:\n"
+        + json.dumps(notes, ensure_ascii=False, indent=2)
+        + "\n\nSite facts:\n"
+        + json.dumps(payload, ensure_ascii=False, indent=2)
+        + "\n\nCurrent files:\n"
+        + file_blob
+    )
+
+
+def prepare_revision_dir(brief: dict, out_dir: Path, changes: list[str]) -> dict[str, Any]:
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    images = copy_brief_images(brief, out_dir / "images")
+    files = _current_html_files(brief, out_dir)
+    if "index.html" not in files:
+        raise RuntimeError("The first website files are missing, so the revision cannot start.")
+    prompt = build_revision_prompt(brief, changes, images, files)
+    (out_dir / "revision-prompt.json").write_text(
+        json.dumps({"system": SYSTEM_PROMPT, "user": prompt}, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return {"images": images, "prompt": prompt, "files": sorted(files)}
+
+
 def prepare_html_dir(brief: dict, out_dir: Path, direction: dict | None = None) -> dict[str, Any]:
     out_dir = Path(out_dir)
     if out_dir.exists():

@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Conversation, MessageRecord, Note } from "../types";
+import type { Conversation, MessageRecord, Note, Template } from "../types";
 import { useStore, isWithinWindow, remainingMs } from "../store";
-import { Avatar, Icon, clockTime, dayKey, dayLabel, displayName, fullDate } from "../lib/ui";
+import { Avatar, Badge, Icon, clockTime, dayKey, dayLabel, displayName, fullDate } from "../lib/ui";
+import { buttonsForTemplateMessage } from "../lib/templates";
+import { isPlugSales, templateKindOf } from "../lib/templateKinds";
 import Ticks from "./Ticks";
 import Lightbox from "./Lightbox";
+import TemplateButtons from "./TemplateButtons";
 import VoiceMessage, { mmss } from "./VoiceMessage";
 
 const PAGE = 30;
@@ -57,6 +60,11 @@ function InteractivePreview({ m }: { m: MessageRecord }) {
   return null;
 }
 
+function TemplatePreview({ m, templates }: { m: MessageRecord; templates: Template[] }) {
+  if (m.message_type !== "template") return null;
+  return <TemplateButtons buttons={buttonsForTemplateMessage(m, templates)} />;
+}
+
 function MediaAttachment({ m, onOpen }: { m: MessageRecord; onOpen: (src: string, name?: string, caption?: string) => void }) {
   const media = m.metadata.media;
   if (!media) return null;
@@ -107,6 +115,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
   const [lightbox, setLightbox] = useState<{ src: string; name?: string; caption?: string } | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const draftRef = useRef<HTMLTextAreaElement>(null);
   const anchorRef = useRef<number | null>(null);
 
   // recording
@@ -119,7 +128,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
   const canRecord = store.features.voiceNotes && typeof navigator !== "undefined" && !!navigator.mediaDevices?.getUserMedia && "MediaRecorder" in window;
 
   useEffect(() => { const t = window.setInterval(() => setNow(Date.now()), 30_000); return () => window.clearInterval(t); }, []);
-  useEffect(() => { store.ensureMessages(c.id); store.ensureNotes(c.id); store.markViewed(c.id); store.setOpenConversation(c.id); setPageCount(1); setDraft(""); setError(null); setMenu(false); return () => store.setOpenConversation(null); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [c.id]);
+  useEffect(() => { store.ensureMessages(c.id); store.ensureNotes(c.id); store.ensureTemplates(); store.markViewed(c.id); store.setOpenConversation(c.id); setPageCount(1); setDraft(""); setError(null); setMenu(false); return () => store.setOpenConversation(null); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [c.id]);
   // Left-edge swipe-to-go-back for installed iOS apps, which have no OS back
   // gesture. Passive (no preventDefault) so scrolling and audio seeking are unaffected.
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
@@ -156,6 +165,19 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
     if (near || items.length <= PAGE) el.scrollTop = el.scrollHeight;
   }, [items.length, pageCount]);
   useEffect(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; }, [c.id]);
+  useEffect(() => {
+    const el = draftRef.current;
+    if (!el) return;
+    const grow = () => {
+      el.style.height = "auto";
+      const max = Math.min(560, Math.round(window.innerHeight * 0.7));
+      el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+      el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+    };
+    grow();
+    window.addEventListener("resize", grow);
+    return () => window.removeEventListener("resize", grow);
+  }, [draft, mode, recording]);
   const onScroll = () => {
     const el = scrollRef.current;
     if (!el || !hasMore || el.scrollTop >= 80) return;
@@ -212,6 +234,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
   const stopRecording = (cancel: boolean) => { cancelRef.current = cancel; recRef.current?.stop(); };
 
   const contact = displayName(c.contact_name, c.contact_phone);
+  const kind = isPlugSales(store.client.username) ? templateKindOf(c) : null;
   let lastDay = "";
 
   return (
@@ -222,7 +245,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
         <button onClick={onOpenProperties} title="Contact details" className="flex min-w-0 items-center gap-2 rounded-lg px-1 py-0.5 text-left hover:bg-panel2">
           <Avatar name={contact} size={30} />
           <div className="min-w-0">
-            <div className="flex items-center gap-2"><span className="truncate text-[14px] font-semibold">{contact}</span><StatusPill c={c} /></div>
+            <div className="flex items-center gap-2"><span className="truncate text-[14px] font-semibold">{contact}</span><StatusPill c={c} />{kind && <Badge color={kind.color}>{kind.label}</Badge>}</div>
             <div className="text-[11px] text-muted tabular-nums">+{c.contact_phone}</div>
           </div>
         </button>
@@ -281,6 +304,7 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
                   <MediaAttachment m={m} onOpen={(src, name, caption) => setLightbox({ src, name, caption })} />
                   {(m.metadata.reply_title ?? m.text) && <div className="whitespace-pre-wrap break-words">{m.metadata.reply_title ?? m.text}</div>}
                   <InteractivePreview m={m} />
+                  <TemplatePreview m={m} templates={store.templates} />
                   <div className="mt-0.5 flex items-center justify-end gap-1 text-[10px] text-muted">
                     <span title={fullDate(m.created_at)}>{clockTime(m.created_at)}</span>
                     {out && <StatusAudit m={m} />}
@@ -313,13 +337,14 @@ export default function ChatPanel({ conversation: c, onBack, onOpenProperties, p
         ) : (
           <div className="flex items-end gap-2">
             <textarea
+              ref={draftRef}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
               rows={1}
               disabled={mode === "message" && !canReply}
               placeholder={mode === "note" ? "Add an internal note…" : resolved ? "Chat is resolved" : !windowOpen ? "24-hour messaging window closed" : "Reply to patient…"}
-              className="flex-1 resize-none rounded-lg border border-line bg-panel2 px-3 py-2 text-[13px] outline-none focus:border-accent/50 disabled:opacity-50"
+              className="max-h-[70vh] flex-1 resize-none overflow-hidden rounded-lg border border-line bg-panel2 px-3 py-2 text-[13px] outline-none focus:border-accent/50 disabled:opacity-50"
             />
             {mode === "message" && !draft.trim() && canRecord ? (
               <button onClick={startRecording} disabled={!canReply} title="Record voice note" className="grid h-9 w-9 place-items-center rounded-lg bg-accent text-accent-fg disabled:opacity-40"><Icon name="mic" size={16} /></button>

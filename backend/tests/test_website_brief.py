@@ -6,12 +6,10 @@ from backend.bot.website_brief import (
     HANDOFF_TEXT,
     HISTORY_TURNS,
     OUT_OF_SCOPE_TEXT,
-    SKIP_BUTTONS,
     SOURCE_BUTTONS,
     SOURCE_TEXT,
     YES_BUTTONS,
     _agent_turn,
-    _asks_for_human,
     _find_website,
     _apply_stuck_handoff,
     _handoff_followup,
@@ -337,7 +335,7 @@ def test_skip_design_lets_the_brief_start(monkeypatch):
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
     skipped = _run_tool(store.doc, "skip_design", {}, "skip")
     assert '"skipped": true' in skipped
-    assert next_need(store.doc) == "brief"
+    assert next_need(store.doc) == "build"
     compiled = compile_lead_brief(store.doc)
     assert compiled["ok"] is True
 
@@ -368,16 +366,32 @@ def test_search_block_page_is_detected():
     assert search_blocked("Northwind Clinic Jaipur") is False
 
 
-def test_confirm_waits_until_the_customer_says_yes(monkeypatch):
+def test_confirm_waits_until_the_model_confirms(monkeypatch):
     lead = _lead(extracted=[{"label": "Name", "value": "Northwind"}])
     store = _Leads(lead)
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
-    result = _run_tool(store.doc, "confirm_facts", {}, "the city is wrong")
-    assert "has not agreed" in result
+    monkeypatch.setattr(
+        "backend.bot.website_brief._luna_create",
+        lambda **kwargs: _response(text="Please tell me the correct city."),
+    )
+    reply = _agent_turn(store.doc, "the city is wrong", "text", None)
+    assert reply == "Please tell me the correct city."
     assert store.doc["confirmed"] == []
 
-    result = _run_tool(store.doc, "confirm_facts", {}, "yes")
-    assert '"confirmed": true' in result
+    calls = {"count": 0}
+
+    def fake_luna(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return _response(calls=[_call("confirm_facts")])
+        return _response(text="Great, the details are confirmed.", response_id="resp_2")
+
+    monkeypatch.setattr("backend.bot.website_brief._luna_create", fake_luna)
+    monkeypatch.setattr(
+        "backend.website_build.jobs.start_build_job",
+        lambda lead_id, notify=None, resume=False: {"ok": True, "status": "building", "started": True},
+    )
+    _agent_turn(store.doc, "yes", "text", None)
     assert store.doc["confirmed"][0]["value"] == "Northwind"
 
 
@@ -388,18 +402,22 @@ def test_insurance_payment_wording_is_not_a_checkout_site():
     assert _page_signals("Welcome to our online store")["commerce_site"] is True
 
 
-def test_human_request_hands_off_without_calling_the_model(monkeypatch):
+def test_human_request_is_decided_by_the_model(monkeypatch):
     store = _Leads(_lead())
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    calls = {"count": 0}
 
-    def fail_luna(**kwargs):
-        raise AssertionError("handoff should not call the model")
+    def fake_luna(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return _response(calls=[_call("handoff_human", '{"reason":"The customer asked for a person."}')])
+        return _response(text=HANDOFF_TEXT, response_id="resp_2")
 
-    monkeypatch.setattr("backend.bot.website_brief._luna_create", fail_luna)
-    assert _asks_for_human("I need to talk to a human agent")
+    monkeypatch.setattr("backend.bot.website_brief._luna_create", fake_luna)
     reply = _agent_turn(store.doc, "I need to talk to a human agent", "text", None)
     assert reply == HANDOFF_TEXT
     assert store.doc["whatsapp"]["wants_human"] is True
+    assert calls["count"] == 2
 
 
 def test_a_confirmed_shop_site_is_out_of_scope():
@@ -503,47 +521,115 @@ def test_confirm_reply_offers_a_yes_button(monkeypatch):
     assert not store.doc.get("confirmed")
 
 
-def test_skip_tap_marks_photos_optional_and_offers_skip_again(monkeypatch):
+def test_confirming_details_starts_the_build_without_skip(monkeypatch):
+    from backend.bot.website_brief import build_started_text
+
     lead = _lead(
         about={"source": "website", "website_url": "https://northwind.example"},
-        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        extracted=[{"label": "Name", "value": "Northwind Clinic"}],
+        contact={"name": "Dr UMMED KUMAR, MBBS", "phone": "9876543210", "country_code": "+91", "email": "prey@example.com"},
     )
-    store = _Leads(lead)
-    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
-    monkeypatch.setattr(
-        "backend.bot.website_brief._luna_create",
-        lambda **kwargs: _response(text="We already chose a modern look. You can suggest a change, or skip."),
-    )
-    reply = _agent_turn(store.doc, "Skip", "button_reply", {"reply_title": "Skip"})
-    assert store.doc["whatsapp"]["resources_done"] is True
-    assert reply["text"].startswith("We already chose")
-    assert reply["buttons"] == SKIP_BUTTONS
-
-
-def test_skip_tap_after_direction_starts_the_build(monkeypatch):
-    lead = _lead(
-        about={"source": "website", "website_url": "https://northwind.example"},
-        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
-        build={
-            "direction": {"summary": "A modern clinic website"},
-            "approved": False,
-            "status": "direction_proposed",
-        },
-    )
-    lead["whatsapp"]["resources_done"] = True
     store = _Leads(lead)
     monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
     started = {}
 
     def fake_start(lead_id, notify=None, resume=False):
         started["lead_id"] = lead_id
+        store.doc["build"] = {"status": "building", "approved": True}
         return {"ok": True, "status": "building", "started": True}
 
+    calls = {"count": 0}
+
+    def fake_luna(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return _response(calls=[_call("confirm_facts"), _call("start_build", call_id="call_2")])
+        return _response(text=build_started_text(store.doc), response_id="resp_2")
+
+    monkeypatch.setattr("backend.bot.website_brief._luna_create", fake_luna)
     monkeypatch.setattr("backend.website_build.jobs.start_build_job", fake_start)
-    reply = _agent_turn(store.doc, "Skip", "button_reply", {"reply_title": "Skip"})
-    assert reply == "We've *started building* the website. I will share the preview link as soon as it is ready."
-    assert store.doc["build"]["approved"] is True
+    reply = _agent_turn(store.doc, "ok", "text", None)
     assert started["lead_id"] == "wlead:test"
+    assert store.doc.get("confirmed")
+    assert reply == build_started_text(store.doc)
+    assert "Skip" not in reply
+    assert "started building" in reply
+
+
+def test_ok_during_the_build_does_not_start_a_second_build(monkeypatch):
+    lead = _lead(
+        about={"source": "website", "website_url": "https://northwind.example"},
+        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        build={"status": "building", "approved": True},
+    )
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    starts = {"count": 0}
+
+    def fake_start(lead_id, notify=None, resume=False):
+        starts["count"] += 1
+        return {"ok": True, "status": "building", "already_running": True}
+
+    monkeypatch.setattr("backend.website_build.jobs.start_build_job", fake_start)
+    monkeypatch.setattr(
+        "backend.bot.website_brief._luna_create",
+        lambda **kwargs: _response(text="The website is still building. I will share the preview link as soon as it is ready."),
+    )
+    reply = _agent_turn(store.doc, "ok", "text", None)
+    assert reply == "The website is still building. I will share the preview link as soon as it is ready."
+    assert starts["count"] == 0
+    assert not (store.doc.get("build") or {}).get("pending_changes")
+
+
+def test_a_suggestion_during_the_build_is_saved_for_one_revision(monkeypatch):
+    lead = _lead(
+        about={"source": "website", "website_url": "https://northwind.example"},
+        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        build={"status": "building", "approved": True},
+    )
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    calls = {"count": 0}
+
+    def fake_luna(**kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return _response(calls=[_call("note_change", '{"notes":"Please make the header blue"}')])
+        return _response(text="Okay, we will make this change. I will share the preview link once it is ready.", response_id="resp_2")
+
+    monkeypatch.setattr("backend.bot.website_brief._luna_create", fake_luna)
+    reply = _agent_turn(store.doc, "Please make the header blue", "text", None)
+    assert reply == "Okay, we will make this change. I will share the preview link once it is ready."
+    assert store.doc["build"]["pending_changes"] == ["Please make the header blue"]
+
+
+def test_preview_approval_and_domain_request_are_not_saved_as_changes(monkeypatch):
+    lead = _lead(
+        about={"source": "website", "website_url": "https://northwind.example"},
+        confirmed=[{"label": "Name", "value": "Northwind Clinic"}],
+        build={"status": "preview_ready", "preview_url": "https://northwind.pages.dev/", "approved": True},
+    )
+    store = _Leads(lead)
+    monkeypatch.setattr("backend.bot.website_brief._leads", lambda: store)
+    monkeypatch.setattr(
+        "backend.bot.website_brief._luna_create",
+        lambda **kwargs: _response(text="Glad it looks good. Tell me a convenient time to connect the domain."),
+    )
+    reply = _agent_turn(store.doc, "looks good, please connect my domain tomorrow 4pm", "text", None)
+    assert "convenient time" in reply
+    assert not (store.doc.get("build") or {}).get("pending_changes")
+
+
+def test_preview_message_uses_the_customer_name_and_saved_url():
+    from backend.bot.website_brief import preview_ready_text
+
+    lead = _lead(contact={"name": "Dr UMMED KUMAR, MBBS (GOA MEDICAL COLLEGE)", "phone": "9876543210"})
+    text = preview_ready_text(lead, "https://bhumika-clinic.pages.dev/")
+    assert text.startswith("Hi Dr Ummed,")
+    assert "https://bhumika-clinic.pages.dev/" in text
+    assert "SEO-GEO agents soon" in text
+    assert "convenient time" in text
+    assert "The first preview is ready" not in text
 
 
 def test_handoff_marks_the_lead_for_a_person(monkeypatch):

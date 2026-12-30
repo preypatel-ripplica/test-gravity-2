@@ -1,4 +1,4 @@
-import type { Template, TemplateComponent } from "../types";
+import type { MessageRecord, Template, TemplateButton, TemplateComponent } from "../types";
 
 /** BODY text of a template, "" if none. */
 export function templateBody(components: TemplateComponent[]): string {
@@ -30,6 +30,45 @@ export function renderTemplateBody(components: TemplateComponent[], params: stri
   });
 }
 
+/** Template BUTTONS with URL {{n}} filled the way the customer received them. */
+export function renderTemplateButtons(
+  components: TemplateComponent[],
+  params: string[] = [],
+  bodyVariableCount?: number,
+): TemplateButton[] {
+  const bodyCount = bodyVariableCount ?? countBodyVariables(components);
+  const suffix = params.length > bodyCount ? String(params[bodyCount]) : undefined;
+  const fillUrl = (url: string) => url.replace(/{{\s*(\d+)\s*}}/g, (m, n) => {
+    if (suffix !== undefined) return suffix;
+    const i = parseInt(n, 10) - 1;
+    return i >= 0 && i < params.length ? String(params[i]) : m;
+  });
+  const buttons: TemplateButton[] = [];
+  for (const comp of components) {
+    if (String(comp.type).toUpperCase() !== "BUTTONS") continue;
+    for (const button of comp.buttons ?? []) {
+      const item: TemplateButton = { type: String(button.type || "").toUpperCase(), text: button.text ?? "" };
+      if (button.url) item.url = fillUrl(button.url);
+      if (button.phone_number) item.phone_number = button.phone_number;
+      if (item.text || item.url || item.phone_number) buttons.push(item);
+    }
+  }
+  return buttons;
+}
+
+/** Buttons for a sent template: stored on the message, else rebuilt from the template. */
+export function buttonsForTemplateMessage(message: MessageRecord, templates: Template[]): TemplateButton[] {
+  const stored = message.metadata.template?.buttons;
+  if (stored?.length) return stored;
+  const name = message.metadata.template?.name ?? message.metadata.template_name;
+  if (!name) return [];
+  const language = message.metadata.template?.language;
+  const tmpl = templates.find((t) => t.name === name && (!language || t.language === language))
+    ?? templates.find((t) => t.name === name);
+  if (!tmpl) return [];
+  return renderTemplateButtons(tmpl.components, message.metadata.template?.params ?? [], tmpl.body_variable_count);
+}
+
 /** First name for a {{1}} greeting: strip a leading title, take the first token. */
 export function firstName(full: string | null | undefined): string {
   const titles = new Set(["mr", "mrs", "ms", "dr", "smt", "shri"]);
@@ -48,3 +87,4 @@ export function componentsFrom(body: string, footer?: string): TemplateComponent
 }
 
 export const isSendable = (t: Template) => t.status === "APPROVED";
+

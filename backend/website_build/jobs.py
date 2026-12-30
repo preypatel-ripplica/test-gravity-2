@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable
 
 from backend.website_build.brief import compile_brief
 from backend.website_build.gpt_html import (
     html_checks,
     prepare_html_dir,
+    prepare_revision_dir,
     retrieve_html_response,
     save_html_response,
     start_html_response,
@@ -81,20 +83,105 @@ def _timed_out(build: dict) -> bool:
     return _now() - stamped >= timedelta(seconds=BUILD_TIMEOUT_SECONDS)
 
 
+def _pending_changes(build: dict) -> list[str]:
+    return [str(item).strip() for item in (build.get("pending_changes") or []) if str(item).strip()]
+
+
+def _keep_live_pending(lead_id: str, fields: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Publishing can take a while. Keep changes the customer sent during that wait."""
+    if not isinstance(fields, dict):
+        return fields
+    build = fields.get("build")
+    if not isinstance(build, dict):
+        return fields
+    pending = _pending_changes((_load(lead_id) or {}).get("build") or {})
+    if not pending:
+        return fields
+    merged = dict(build)
+    merged["pending_changes"] = pending
+    return {**fields, "build": merged}
+
+
 def _html_ready(lead: dict) -> bool:
     lead_id = str(lead.get("id") or "")
-    brief = ((lead.get("build") or {}).get("brief") or {})
+    build = lead.get("build") or {}
+    brief = build.get("brief") or {}
     out_dir = preview_dir(lead_id) / "out"
     if not (out_dir / "index.html").is_file():
+        return False
+    if str(build.get("phase") or "") == "revision" and not build.get("revision_saved"):
         return False
     if brief:
         return not html_checks(out_dir, brief)
     return True
 
 
-def _prepare_and_start(lead: dict) -> dict[str, Any]:
-    brief = compile_brief(lead)
+def _approve_default_direction(lead: dict) -> dict:
+    from backend.website_build.pipeline import intake_ready
+
     build = dict(lead.get("build") or {})
+    if build.get("approved") and build.get("direction"):
+        return lead
+    if not intake_ready(lead) and not (lead.get("confirmed") or []):
+        return lead
+    brief = compile_brief(lead)
+    direction = build.get("direction") or default_direction(brief)
+    build.update({
+        "brief": brief,
+        "direction": direction,
+        "approved": True,
+        "status": build.get("status") or "direction_approved",
+    })
+    lead_id = str(lead.get("id") or "")
+    _save(lead_id, {"build": build})
+    return _load(lead_id) or lead
+
+
+def _ensure_revision_source(lead_id: str) -> Path:
+    out_dir = preview_dir(lead_id) / "out"
+    if (out_dir / "index.html").is_file():
+        return out_dir
+    staged = preview_dir(lead_id) / "site"
+    if (staged / "index.html").is_file():
+        import shutil
+
+        if out_dir.exists():
+            shutil.rmtree(out_dir)
+        shutil.copytree(staged, out_dir)
+    return out_dir
+
+
+def _prepare_revision_and_start(lead: dict) -> dict[str, Any]:
+    brief = compile_brief(lead)
+    brief = _localize_brief_media(lead, brief)
+    build = dict(lead.get("build") or {})
+    changes = _pending_changes(build) or [str(item).strip() for item in (build.get("revision_changes") or []) if str(item).strip()]
+    lead_id = str(lead.get("id") or "lead")
+    prepared = prepare_revision_dir(brief, _ensure_revision_source(lead_id), changes)
+    response_id = start_html_response(prepared["prompt"])
+    build.update({
+        "brief": brief,
+        "status": "building",
+        "phase": "revision",
+        "approved": True,
+        "revision_changes": changes,
+        "pending_changes": [],
+        "revision_saved": False,
+        "gpt_response_id": response_id,
+        "last_polled_at": _iso(),
+        "started_at": _iso(),
+        "error": "",
+        "job_token": uuid.uuid4().hex,
+    })
+    _save(lead_id, {"build": build, "whatsapp.stage": "building"})
+    return build
+
+
+def _prepare_and_start(lead: dict) -> dict[str, Any]:
+    build = dict(lead.get("build") or {})
+    if str(build.get("phase") or "") == "revision":
+        return _prepare_revision_and_start(lead)
+    brief = compile_brief(lead)
     direction = build.get("direction") or default_direction(brief)
     if build.get("direction_notes"):
         direction = {**direction, "notes": build["direction_notes"]}
@@ -106,6 +193,7 @@ def _prepare_and_start(lead: dict) -> dict[str, Any]:
         "brief": brief,
         "direction": direction,
         "status": "building",
+        "phase": "initial",
         "approved": True,
         "gpt_response_id": response_id,
         "last_polled_at": _iso(),
@@ -128,16 +216,69 @@ def _fail(lead_id: str, reason: str, notify: Callable[[str, str, bool], None] | 
         notify(lead_id, BUILD_FAILED_TEXT, True)
 
 
+def _preview_notice(lead_id: str, url: str) -> str:
+    from backend.bot.website_brief import preview_ready_text
+
+    lead = _load(lead_id)
+    return preview_ready_text(lead, url)
+
+
 def _notify_ready(lead_id: str, result: dict[str, Any], notify: Callable[[str, str, bool], None] | None) -> None:
     fields = result.pop("fields", None) if isinstance(result, dict) else None
     if fields:
-        _save(lead_id, fields)
+        _save(lead_id, _keep_live_pending(lead_id, fields) or fields)
     if result.get("ok"):
         url = str(result.get("preview_url") or "")
         if notify:
-            notify(lead_id, f"The first preview is ready:\n{url}", False)
+            notify(lead_id, _preview_notice(lead_id, url), False)
         return
     _retry_or_fail(lead_id, str(result.get("reason") or "The website build failed."), notify)
+
+
+def start_revision_job(
+    lead_id: str,
+    notify: Callable[[str, str, bool], None] | None = None,
+) -> dict[str, Any]:
+    lead = _load(lead_id)
+    build = dict(lead.get("build") or {})
+    if build.get("revision_done"):
+        return {"ok": False, "status": "preview_ready", "reason": "The one revision is already done."}
+    if str(build.get("status") or "") == "building" and str(build.get("phase") or "") == "revision":
+        return {"ok": True, "status": "building", "already_running": True}
+    if str(build.get("status") or "") == "building" and str(build.get("phase") or "") != "revision":
+        return {"ok": True, "status": "building", "already_running": True, "waiting_for_initial": True}
+    if not _pending_changes(build) and not build.get("revision_changes"):
+        return {"ok": False, "reason": "There are no changes to apply."}
+    source = _ensure_revision_source(lead_id)
+    if not (source / "index.html").is_file():
+        return {"ok": False, "reason": "The first website files are missing, so the revision cannot start."}
+    try:
+        _prepare_revision_and_start(lead)
+    except Exception as exc:
+        _retry_or_fail(lead_id, str(exc), notify)
+        current = _load(lead_id).get("build") or {}
+        if current.get("status") == "failed":
+            return {"ok": False, "status": "failed", "reason": str(exc)}
+        return {"ok": True, "status": "building", "started": True}
+    return {"ok": True, "status": "building", "started": True}
+
+
+def _maybe_revise_or_publish(lead: dict, notify: Callable[[str, str, bool], None] | None) -> None:
+    lead_id = str(lead.get("id") or "")
+    fresh = _load(lead_id) or lead
+    build = dict(fresh.get("build") or {})
+    if str(build.get("phase") or "") != "revision" and _pending_changes(build) and not build.get("revision_done"):
+        try:
+            _prepare_revision_and_start(fresh)
+        except Exception as exc:
+            _retry_or_fail(lead_id, str(exc), notify)
+        return
+    if str(build.get("phase") or "") == "revision":
+        build["revision_done"] = True
+        build["revision_saved"] = True
+        _save(lead_id, {"build": build})
+        fresh = _load(lead_id) or fresh
+    _publish_existing(fresh, notify)
 
 
 def _publish_existing(lead: dict, notify: Callable[[str, str, bool], None] | None) -> None:
@@ -149,6 +290,18 @@ def _publish_existing(lead: dict, notify: Callable[[str, str, bool], None] | Non
     except Exception as exc:
         _retry_or_fail(lead_id, str(exc), notify)
         return
+    if result.get("ok"):
+        fresh = _load(lead_id) or lead
+        current = dict(fresh.get("build") or {})
+        if str(current.get("phase") or "") != "revision" and _pending_changes(current) and not current.get("revision_done"):
+            fields = _keep_live_pending(lead_id, result.pop("fields", None))
+            if fields:
+                _save(lead_id, fields)
+            try:
+                _prepare_revision_and_start(_load(lead_id) or fresh)
+            except Exception as exc:
+                _retry_or_fail(lead_id, str(exc), notify)
+            return
     _notify_ready(lead_id, result, notify)
 
 
@@ -167,7 +320,7 @@ def _retry_or_fail(lead_id: str, reason: str, notify: Callable[[str, str, bool],
     current = _load(lead_id) or lead
     try:
         if _html_ready(current):
-            _publish_existing(current, notify)
+            _maybe_revise_or_publish(current, notify)
             return
         _prepare_and_start(current)
     except Exception as exc:
@@ -191,6 +344,8 @@ def start_build_job(
         }
     if str(build.get("status") or "") == "building":
         return {"ok": True, "status": "building", "already_running": True}
+    lead = _approve_default_direction(lead)
+    build = dict(lead.get("build") or {})
     if not resume:
         build["attempts"] = 1
         build["started_at"] = _iso()
@@ -213,11 +368,13 @@ def _finish_completed(lead: dict, raw: str, usage: dict, notify: Callable[[str, 
     brief = build.get("brief") or compile_brief(lead)
     try:
         save_html_response(raw, usage, preview_dir(lead_id) / "out", brief)
-        result = finish_lead_build(lead, brief, build)
+        if str(build.get("phase") or "") == "revision":
+            build["revision_saved"] = True
+            _save(lead_id, {"build.revision_saved": True})
     except Exception as exc:
         _retry_or_fail(lead_id, str(exc), notify)
         return
-    _notify_ready(lead_id, result, notify)
+    _maybe_revise_or_publish(_load(lead_id) or lead, notify)
 
 
 def poll_one_build(lead: dict, notify: Callable[[str, str, bool], None] | None = None) -> bool:
@@ -227,7 +384,7 @@ def poll_one_build(lead: dict, notify: Callable[[str, str, bool], None] | None =
         return False
     if _timed_out(build):
         if _html_ready(lead):
-            _publish_existing(lead, notify)
+            _maybe_revise_or_publish(lead, notify)
             return True
         _fail(lead_id, "The website build timed out.", notify)
         return True
@@ -235,7 +392,7 @@ def poll_one_build(lead: dict, notify: Callable[[str, str, bool], None] | None =
     if not response_id:
         try:
             if _html_ready(lead):
-                _publish_existing(lead, notify)
+                _maybe_revise_or_publish(lead, notify)
             else:
                 _prepare_and_start(lead)
         except Exception as exc:

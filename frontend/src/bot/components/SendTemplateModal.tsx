@@ -3,7 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { useStore } from "../store";
 import type { BroadcastPreview, Template } from "../types";
 import { Badge, CATEGORY_COLOR, Icon, displayName } from "../lib/ui";
-import { renderTemplateBody, templateFooter, firstName } from "../lib/templates";
+import { renderTemplateBody, renderTemplateButtons, templateFooter, firstName } from "../lib/templates";
+import TemplateButtons from "./TemplateButtons";
 import { parseSheetFile, guessColumns, toRecipients, normalizePhone, type SheetData } from "../lib/sheet";
 import Select from "./Select";
 
@@ -132,6 +133,7 @@ export default function SendTemplateModal() {
               <div className="mb-1 flex items-center gap-2"><Badge color={CATEGORY_COLOR[tmpl.category]}>{tmpl.category}</Badge></div>
               <div className="max-h-40 overflow-y-auto whitespace-pre-wrap text-muted">{renderTemplateBody(tmpl.components, recips[0]?.params ?? [])}</div>
               {templateFooter(tmpl.components) && <div className="mt-1 text-[11px] text-muted/70">{templateFooter(tmpl.components)}</div>}
+              <TemplateButtons buttons={renderTemplateButtons(tmpl.components, recips[0]?.params ?? [], tmpl.body_variable_count)} />
             </div>
           )}
           {!targeted && <div className="mt-3 flex gap-1 rounded-lg border border-line p-0.5 text-[12.5px]">

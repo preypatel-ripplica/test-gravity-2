@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useStore } from "../store";
 import { TEMPLATE_CATEGORIES } from "../types";
 import { Badge, CATEGORY_COLOR, Icon, STATUS_COLOR, STATUS_LABEL } from "../lib/ui";
-import { templateBody, templateFooter } from "../lib/templates";
+import { renderTemplateButtons, templateBody, templateFooter } from "../lib/templates";
+import TemplateButtons from "../components/TemplateButtons";
 import SubmitTemplateModal from "../components/SubmitTemplateModal";
 
 export default function Templates() {
@@ -48,6 +49,7 @@ export default function Templates() {
                     </div>
                     <div className="mt-2 max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-panel2 p-2 text-[12px] text-muted">{templateBody(t.components)}</div>
                     {templateFooter(t.components) && <div className="mt-1 px-1 text-[11px] text-muted/70">{templateFooter(t.components)}</div>}
+                    <TemplateButtons buttons={renderTemplateButtons(t.components, [], t.body_variable_count)} />
                     <div className="mt-auto pt-3">
                       {t.status === "APPROVED"
                         ? <button onClick={() => openTemplateSend([], t.id)} className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent/15 px-3 py-1.5 text-[12.5px] font-medium text-ink hover:bg-accent/25"><Icon name="send" size={13} /> Send</button>
