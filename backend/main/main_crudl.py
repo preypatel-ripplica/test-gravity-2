@@ -15,7 +15,7 @@ from .access_guards import (
     require_project_owner,
 )
 from .auth import current_user, create_token, decode_token, hash_password, verify_password
-from .db import access_col, channels_col, projects_col, users_col
+from .db import access_col, channel_counts_by_project, projects_col, users_col
 from .models import (
     Access,
     Domain,
@@ -223,10 +223,11 @@ def auth_me(auth: dict = Depends(current_user)):
     from backend.tg.professions import client_profession_fields
     from backend.trackers.tracker_settings import stored_monthly_slots
 
-    data = project_list(auth)
+    data = _projects_for_user(auth, {"_id": 0, "content_plan": 0})
     clients = []
+    channel_counts = channel_counts_by_project([p["id"] for p in data["projects"]])
     for p in data["projects"]:
-        channel_count = channels_col().count_documents({"project_id": p["id"]})
+        channel_count = channel_counts.get(p["id"], 0)
         status = str(p.get("status") or ProjectStatus.ACTIVE.value)
         clients.append(
             {
@@ -409,8 +410,7 @@ def project_get(body: ProjectIdBody, auth: dict = Depends(current_user)):
     return out
 
 
-@router.post("/project.list")
-def project_list(auth: dict = Depends(current_user)):
+def _projects_for_user(auth: dict, projection: dict) -> dict:
     uid = auth["user_id"]
     by_project: dict[str, set[str]] = {}
     for row in access_col().find({"user_id": uid}, {"_id": 0}):
@@ -430,7 +430,7 @@ def project_list(auth: dict = Depends(current_user)):
         p["id"]: p
         for p in projects_col().find(
             {"id": {"$in": list(by_project)}, **not_deleted},
-            {"_id": 0},
+            projection,
         )
     }
     result = []
@@ -447,6 +447,11 @@ def project_list(auth: dict = Depends(current_user)):
         result.append(out)
     result.sort(key=lambda p: p["name"].lower())
     return {"projects": result}
+
+
+@router.post("/project.list")
+def project_list(auth: dict = Depends(current_user)):
+    return _projects_for_user(auth, {"_id": 0})
 
 
 @router.post("/project.update")

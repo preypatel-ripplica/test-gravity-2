@@ -147,6 +147,23 @@ def social_schedules_col() -> Collection:
     return get_db()[COL_SOCIAL_SCHEDULES]
 
 
+def channel_counts_by_project(project_ids: list[str]) -> dict[str, int]:
+    """One grouped count for a client list. Missing projects stay at 0."""
+    counts = {project_id: 0 for project_id in project_ids}
+    if not project_ids:
+        return counts
+    for row in channels_col().aggregate(
+        [
+            {"$match": {"project_id": {"$in": project_ids}}},
+            {"$group": {"_id": "$project_id", "n": {"$sum": 1}}},
+        ]
+    ):
+        project_id = str(row.get("_id") or "")
+        if project_id in counts:
+            counts[project_id] = int(row.get("n") or 0)
+    return counts
+
+
 def cms_collections_col() -> Collection:
     return get_db()[COL_CMS_COLLECTIONS]
 

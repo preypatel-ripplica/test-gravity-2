@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import Breadcrumbs from '../components/Breadcrumbs'
 import api from '../api'
@@ -59,6 +59,9 @@ export default function ClientSocialFestivals() {
   const [generating, setGenerating] = useState(false)
   const [manualPrompt, setManualPrompt] = useState('')
   const [manualGenerating, setManualGenerating] = useState(false)
+  const [manualUploading, setManualUploading] = useState(false)
+  const [manualUploadFile, setManualUploadFile] = useState(null)
+  const manualUploadInputRef = useRef(null)
 
   const [editingCaptionPostId, setEditingCaptionPostId] = useState(null)
   const [editingCaptionText, setEditingCaptionText] = useState('')
@@ -197,6 +200,39 @@ export default function ClientSocialFestivals() {
       toast(`Failed to generate: ${err.message}`, 'error')
     } finally {
       setManualGenerating(false)
+    }
+  }
+
+  async function handleManualUpload() {
+    const prompt = manualPrompt.trim()
+    if (!prompt) {
+      toast('Enter festival instructions first.', 'error')
+      return
+    }
+    if (!manualUploadFile) {
+      toast('Choose an image to upload.', 'error')
+      return
+    }
+    setManualUploading(true)
+    try {
+      const uploaded = await api.uploadInstagramMedia(token, clientId, manualUploadFile)
+      if (!uploaded?.url) {
+        throw new Error('Upload did not return an image URL.')
+      }
+      const result = await api.uploadFestivePost(token, clientId, {
+        custom_prompt: prompt,
+        image_url: uploaded.url,
+      })
+      setFestivePosts((prev) => [result.post, ...prev.filter((p) => p.id !== result.post.id)])
+      setManualPrompt('')
+      setManualUploadFile(null)
+      if (manualUploadInputRef.current) manualUploadInputRef.current.value = ''
+      setManualPage(1)
+      toast('Festive post uploaded.', 'success')
+    } catch (err) {
+      toast(`Failed to upload: ${err.message}`, 'error')
+    } finally {
+      setManualUploading(false)
     }
   }
 
@@ -576,7 +612,7 @@ export default function ClientSocialFestivals() {
       </h2>
       <div className="card" style={{ marginBottom: '24px', padding: '24px' }}>
         <p style={{ color: '#64748b', marginBottom: '12px', fontSize: '0.9rem' }}>
-          Type the festival name and any extra notes. Optional Instagram references follow the same style as Generate Post.
+          Type the festival name and any extra notes. Generate creates the artwork, or upload your own image. Caption is written from the same instructions. Optional Instagram references apply only when generating.
         </p>
         <textarea
           className="form-input"
@@ -585,14 +621,14 @@ export default function ClientSocialFestivals() {
           value={manualPrompt}
           onChange={(e) => setManualPrompt(e.target.value)}
           style={{ width: '100%', marginBottom: '12px', fontSize: '0.95rem', resize: 'vertical' }}
-          disabled={manualGenerating}
+          disabled={manualGenerating || manualUploading}
         />
-        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', alignItems: 'center' }}>
           <button
             type="button"
             className="btn btn-secondary"
             onClick={() => openReferenceModal('generate')}
-            disabled={manualGenerating}
+            disabled={manualGenerating || manualUploading}
           >
             <i className="fa-solid fa-images" style={{ marginRight: '6px' }} />
             Choose Reference Posts ({selectedReferenceMediaIds.length})
@@ -601,9 +637,34 @@ export default function ClientSocialFestivals() {
             type="button"
             className="btn btn-primary"
             onClick={handleManualGenerate}
-            disabled={manualGenerating || !manualPrompt.trim()}
+            disabled={manualGenerating || manualUploading || !manualPrompt.trim()}
           >
             {manualGenerating ? 'Generating...' : 'Generate'}
+          </button>
+          <input
+            ref={manualUploadInputRef}
+            type="file"
+            accept="image/*"
+            style={{ display: 'none' }}
+            disabled={manualGenerating || manualUploading}
+            onChange={(e) => setManualUploadFile(e.target.files?.[0] || null)}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => manualUploadInputRef.current?.click()}
+            disabled={manualGenerating || manualUploading}
+          >
+            <i className="fa-solid fa-paperclip" style={{ marginRight: '6px' }} />
+            {manualUploadFile ? manualUploadFile.name : 'Choose image'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={handleManualUpload}
+            disabled={manualGenerating || manualUploading || !manualPrompt.trim() || !manualUploadFile}
+          >
+            {manualUploading ? 'Uploading...' : 'Upload image'}
           </button>
         </div>
       </div>

@@ -10,10 +10,12 @@ from pydantic import BaseModel, Field
 from backend.socialmedia import crudl as social
 
 from .auth import current_user
+from .db import channel_counts_by_project
 from .main_crudl import (
     ProjectCreateBody,
     ProjectIdBody,
     ProjectUpdateBody,
+    _projects_for_user,
     project_create,
     project_delete,
     project_get,
@@ -86,14 +88,11 @@ def _client_row(p: dict, channel_count: int) -> dict:
 
 
 def _clients_payload(auth: dict) -> dict:
-    from .db import channels_col
-
-    data = project_list(auth)
+    data = _projects_for_user(auth, {"_id": 0, "content_plan": 0})
+    counts = channel_counts_by_project([p["id"] for p in data["projects"]])
     clients = []
     for p in data["projects"]:
-        clients.append(
-            _client_row(p, channels_col().count_documents({"project_id": p["id"]}))
-        )
+        clients.append(_client_row(p, counts.get(p["id"], 0)))
     return {
         "clients": clients,
         "active_client_id": None,
