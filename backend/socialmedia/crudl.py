@@ -101,7 +101,11 @@ def social_post_list(body: PostListBody, auth: dict = Depends(current_user)):
         query["status"] = "published"
     if body.source_type:
         query["source_type"] = body.source_type
-    rows = list(social_posts_col().find(query, {"_id": 0}).sort("created_at", -1))
+    rows = list(
+        social_posts_col()
+        .find(query, {"_id": 0, "image_generation_payload": 0})
+        .sort("created_at", -1)
+    )
     posts = [p for p in (_post_for_viewer(r, auth) for r in rows) if p]
     return {"posts": posts}
 
@@ -110,7 +114,8 @@ def social_post_list(body: PostListBody, auth: dict = Depends(current_user)):
 def social_post_get(body: PostGetBody, auth: dict = Depends(current_user)):
     require_domain_access(auth["user_id"], body.project_id, DOMAIN)
     doc = social_posts_col().find_one(
-        {"id": body.post_id, "project_id": body.project_id}, {"_id": 0}
+        {"id": body.post_id, "project_id": body.project_id},
+        {"_id": 0, "image_generation_payload": 0},
     )
     if not doc:
         raise HTTPException(404, "Post not found")
@@ -157,7 +162,8 @@ def social_post_update(body: PostUpdateBody, auth: dict = Depends(current_user))
     return {
         "post": _clean(
             social_posts_col().find_one(
-                {"id": body.post_id, "project_id": body.project_id}, {"_id": 0}
+                {"id": body.post_id, "project_id": body.project_id},
+                {"_id": 0, "image_generation_payload": 0},
             )
         )
     }
@@ -181,7 +187,8 @@ def social_post_publish(body: PostPublishBody, auth: dict = Depends(current_user
     require_internal(auth)
     require_domain_access(auth["user_id"], body.project_id, DOMAIN)
     doc = social_posts_col().find_one(
-        {"id": body.post_id, "project_id": body.project_id}, {"_id": 0}
+        {"id": body.post_id, "project_id": body.project_id},
+        {"_id": 0, "image_generation_payload": 0},
     )
     if not doc:
         raise HTTPException(404, "Post not found")
@@ -199,7 +206,8 @@ def social_post_publish(body: PostPublishBody, auth: dict = Depends(current_user
     return {
         "post": _clean(
             social_posts_col().find_one(
-                {"id": body.post_id, "project_id": body.project_id}, {"_id": 0}
+                {"id": body.post_id, "project_id": body.project_id},
+                {"_id": 0, "image_generation_payload": 0},
             )
         )
     }
@@ -210,7 +218,8 @@ def social_post_queue_add(body: PostGetBody, auth: dict = Depends(current_user))
     require_internal(auth)
     require_domain_access(auth["user_id"], body.project_id, DOMAIN)
     doc = social_posts_col().find_one(
-        {"id": body.post_id, "project_id": body.project_id}, {"_id": 0}
+        {"id": body.post_id, "project_id": body.project_id},
+        {"_id": 0, "image_generation_payload": 0},
     )
     if not doc:
         raise HTTPException(404, "Post not found")
@@ -226,7 +235,9 @@ def social_post_queue_add(body: PostGetBody, auth: dict = Depends(current_user))
     )
     return {
         "post": _clean(
-            social_posts_col().find_one({"id": body.post_id}, {"_id": 0})
+            social_posts_col().find_one(
+                {"id": body.post_id}, {"_id": 0, "image_generation_payload": 0}
+            )
         )
     }
 
@@ -249,7 +260,9 @@ def social_post_queue_remove(body: PostGetBody, auth: dict = Depends(current_use
         raise HTTPException(404, "Post not found")
     return {
         "post": _clean(
-            social_posts_col().find_one({"id": body.post_id}, {"_id": 0})
+            social_posts_col().find_one(
+                {"id": body.post_id}, {"_id": 0, "image_generation_payload": 0}
+            )
         )
     }
 
@@ -265,7 +278,10 @@ def social_post_queue_reorder(body: QueueReorderBody, auth: dict = Depends(curre
         )
     rows = list(
         social_posts_col()
-        .find({"project_id": body.project_id, "status": "queued"}, {"_id": 0})
+        .find(
+            {"project_id": body.project_id, "status": "queued"},
+            {"_id": 0, "image_generation_payload": 0},
+        )
         .sort("queue_order", 1)
     )
     return {"posts": jsonable_encoder(rows)}
@@ -278,7 +294,10 @@ def social_post_queue_list(body: ProjectBody, auth: dict = Depends(current_user)
         return {"posts": []}
     rows = list(
         social_posts_col()
-        .find({"project_id": body.project_id, "status": "queued"}, {"_id": 0})
+        .find(
+            {"project_id": body.project_id, "status": "queued"},
+            {"_id": 0, "image_generation_payload": 0},
+        )
         .sort("queue_order", 1)
     )
     return {"posts": jsonable_encoder(rows)}

@@ -7,8 +7,9 @@ def test_fetch_scheduled_posts_queries_status_queued(monkeypatch):
     captured = {}
 
     class Col:
-        def find(self, query):
+        def find(self, query, projection=None):
             captured["query"] = query
+            captured["projection"] = projection
             return [
                 {"id": "later", "project_id": "c1", "status": "queued", "queue_order": 2},
                 {"id": "first", "project_id": "c1", "status": "queued", "queue_order": 1},
@@ -20,6 +21,7 @@ def test_fetch_scheduled_posts_queries_status_queued(monkeypatch):
 
     rows = fetch_scheduled_posts("c1")
     assert captured["query"] == {"project_id": "c1", "status": "queued"}
+    assert captured["projection"] == {"_id": 0, "image_generation_payload": 0}
     assert [row["id"] for row in rows] == ["unnumbered", "first", "later"]
     assert all(row["publish_status"] == "scheduled" for row in rows)
     assert all(row["client_id"] == "c1" for row in rows)
@@ -35,7 +37,7 @@ def test_claim_and_release_scheduled_post(monkeypatch):
     }
 
     class Col:
-        def find_one_and_update(self, filt, update, return_document=None):
+        def find_one_and_update(self, filt, update, projection=None, return_document=None):
             if filt.get("id") != store["id"] or store["status"] != "queued":
                 return None
             store["status"] = "publishing"

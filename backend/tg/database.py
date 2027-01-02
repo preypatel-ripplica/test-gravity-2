@@ -2289,10 +2289,26 @@ def _social_post_from_doc(doc: dict) -> dict:
     return row
 
 
+# Festival cron used to persist the full OpenAI image payload, including
+# ~2MB of b64_json. Listing those docs timed out static generate.
+_SOCIAL_POST_READ_PROJECTION = {"_id": 0, "image_generation_payload": 0}
+
+
+def _social_posts_find(query: dict) -> list[dict]:
+    return [
+        _social_post_from_doc(doc)
+        for doc in social_posts_col().find(query, _SOCIAL_POST_READ_PROJECTION)
+    ]
+
+
 def save_social_post(post_id: str, post: dict) -> dict:
     row = {"id": post_id, **post}
     project_id = row.get("client_id") or row.get("project_id")
-    body = {k: v for k, v in row.items() if k not in ("id", "_id", "created_at")}
+    body = {
+        k: v
+        for k, v in row.items()
+        if k not in ("id", "_id", "created_at", "image_generation_payload")
+    }
     body["project_id"] = project_id
     body["client_id"] = project_id
     publish_status = row.get("publish_status")
@@ -2307,6 +2323,7 @@ def save_social_post(post_id: str, post: dict) -> dict:
         {"id": post_id},
         {
             "$set": body,
+            "$unset": {"image_generation_payload": ""},
             "$setOnInsert": {"created_at": row.get("created_at") or _iso()},
         },
         upsert=True,
@@ -2315,12 +2332,12 @@ def save_social_post(post_id: str, post: dict) -> dict:
 
 
 def fetch_social_post(post_id: str) -> dict | None:
-    doc = social_posts_col().find_one({"id": post_id})
+    doc = social_posts_col().find_one({"id": post_id}, _SOCIAL_POST_READ_PROJECTION)
     return _social_post_from_doc(doc) if doc else None
 
 
 def _posts_for_client(client_id: str) -> list[dict]:
-    return [_social_post_from_doc(d) for d in social_posts_col().find({"project_id": client_id})]
+    return _social_posts_find({"project_id": client_id})
 
 
 def fetch_social_posts_for_source(
@@ -2331,8 +2348,16 @@ def fetch_social_posts_for_source(
 ) -> list[dict]:
     if not content_plan_item_id and not topic_id:
         return []
+    query: dict = {"project_id": client_id}
+    if content_plan_item_id:
+        query["$or"] = [
+            {"content_plan_item_id": content_plan_item_id},
+            {"plan_item_id": content_plan_item_id},
+        ]
+    else:
+        query["topic_id"] = topic_id
     rows = []
-    for post in _posts_for_client(client_id):
+    for post in _social_posts_find(query):
         if post.get("platform") != "instagram":
             continue
         if content_plan_item_id:
@@ -2347,17 +2372,14 @@ def fetch_social_posts_for_source(
 
 def fetch_social_posts_by_source_type(client_id: str, source_type: str) -> list[dict]:
     """Newest-first posts of one source_type (replaces TG's direct collection query)."""
-    rows = [p for p in _posts_for_client(client_id) if p.get("source_type") == source_type]
+    rows = _social_posts_find({"project_id": client_id, "source_type": source_type})
     rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
     return rows
 
 
 def fetch_scheduled_posts(client_id: str) -> list[dict]:
     """Queued static posts for a client. Mongo stores these as status=queued."""
-    rows = [
-        _social_post_from_doc(doc)
-        for doc in social_posts_col().find({"project_id": client_id, "status": "queued"})
-    ]
+    rows = _social_posts_find({"project_id": client_id, "status": "queued"})
     rows.sort(key=lambda r: (r.get("queue_order") if r.get("queue_order") is not None else 0))
     return rows
 
@@ -2381,6 +2403,7 @@ def claim_scheduled_post_for_publish(post_id: str) -> dict | None:
                 "updated_at": now,
             }
         },
+        projection=_SOCIAL_POST_READ_PROJECTION,
         return_document=ReturnDocument.AFTER,
     )
     return _social_post_from_doc(doc) if doc else None
@@ -2416,7 +2439,15 @@ def mark_social_post_selected(post_id: str) -> dict | None:
         return None
     platform = post.get("platform") or "instagram"
     use_script = post.get("source_type") == "script" and post.get("content_plan_item_id")
-    for other in _posts_for_client(post["client_id"]):
+    query: dict = {"project_id": post["client_id"]}
+    if use_script:
+        plan_id = post.get("content_plan_item_id")
+        query["$or"] = [{"content_plan_item_id": plan_id}, {"plan_item_id": plan_id}]
+    elif post.get("topic_id"):
+        query["topic_id"] = post.get("topic_id")
+    else:
+        query["id"] = post_id
+    for other in _social_posts_find(query):
         if other.get("platform") != platform:
             continue
         if use_script:
