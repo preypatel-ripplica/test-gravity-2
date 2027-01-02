@@ -539,7 +539,7 @@ def list_clients_for_user(username: str, *, with_topics: bool = True) -> list[di
                 "id": {"$in": project_ids},
                 "$or": [{"deleted_at": None}, {"deleted_at": {"$exists": False}}],
             },
-            {"_id": 0},
+            {"_id": 0, "content_plan": 0},
         )
     )
     channel_ids_by_client: dict[str, list[str]] = {}
@@ -569,7 +569,10 @@ def list_clients_for_user(username: str, *, with_topics: bool = True) -> list[di
 def fetch_all_clients() -> list[dict]:
     """Every active project, TG client-ish (used by cron jobs)."""
     out = []
-    for doc in projects_col().find({"status": {"$ne": ProjectStatus.ARCHIVED.value}}, {"_id": 0}):
+    for doc in projects_col().find(
+        {"status": {"$ne": ProjectStatus.ARCHIVED.value}},
+        {"_id": 0, "content_plan": 0, "topics": 0},
+    ):
         out.append({
             "id": doc["id"],
             **{k: doc.get(k) for k in CLIENT_PROFILE_KEYS if k != "example_scripts"},

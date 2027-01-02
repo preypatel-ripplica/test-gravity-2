@@ -747,6 +747,13 @@ class SocialPostManualDraftRequest(BaseModel):
     publish_targets: Optional[List[str]] = ["instagram"]
 
 
+class SocialFestivalUploadRequest(BaseModel):
+    """Create a manual festive draft from an uploaded image. Caption is still generated."""
+    client_id: str
+    custom_prompt: str
+    image_url: str
+
+
 class SocialPostQueueAddBulkRequest(BaseModel):
     post_ids: List[str]
     client_id: str

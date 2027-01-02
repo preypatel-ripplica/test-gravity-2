@@ -2630,7 +2630,9 @@ async def social_festivals_get(
     from backend.tg.database import _use_mongo, _mdb, COL_SOCIAL_POSTS, _strip_mongo_id, _load_file
     posts = []
     if _use_mongo():
-        cursor = _mdb()[COL_SOCIAL_POSTS].find(query).sort("created_at", -1)
+        cursor = _mdb()[COL_SOCIAL_POSTS].find(
+            query, {"image_generation_payload": 0}
+        ).sort("created_at", -1)
         for doc in cursor:
             posts.append({"id": doc["_id"], **_strip_mongo_id(doc)})
     else:
@@ -2644,6 +2646,71 @@ async def social_festivals_get(
         posts=[schemas.SocialPostDraft(**p) for p in posts],
         current_post=None
     )
+
+
+@router.post("/social.festivals.upload", response_model=schemas.SocialPostDraftResponse)
+async def social_festivals_upload(
+    body: schemas.SocialFestivalUploadRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Save a manual festive draft from uploaded artwork. Caption is generated like Generate."""
+    client = _require_client(current_user["username"], body.client_id)
+    custom_prompt = (body.custom_prompt or "").strip()
+    image_url = (body.image_url or "").strip()
+    if not custom_prompt:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Enter festival instructions first.",
+        )
+    if not image_url:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Upload an image first.",
+        )
+    topic_id = f"festival_manual_{uuid.uuid4()}"
+    brief = await profession_for(body.client_id, current_user["username"]).build_static_brief(
+        client=client,
+        topic_text=custom_prompt,
+        script=None,
+        custom_prompt=custom_prompt,
+        festive=True,
+    )
+    if not isinstance(brief, dict):
+        brief = {}
+    # Keep the draft publishable if caption generation returns empty.
+    if not str(brief.get("caption") or "").strip():
+        brief = {
+            "headline": str(brief.get("headline") or custom_prompt)[:80],
+            "subheadline": str(brief.get("subheadline") or ""),
+            "supporting_text": str(brief.get("supporting_text") or ""),
+            "caption": custom_prompt,
+            "cta": str(brief.get("cta") or ""),
+        }
+    post_id = f"social:{uuid.uuid4()}"
+    payload = {
+        "client_id": body.client_id,
+        "platform": "instagram",
+        "source_type": "festival",
+        "topic_id": topic_id,
+        "topic_text": custom_prompt,
+        "content_plan_item_id": None,
+        "brief": brief,
+        "image_status": "ready",
+        "image_model": "upload",
+        "image_url": image_url,
+        "reference_media_ids": [],
+        "status": "draft",
+        "publish_status": "draft",
+        "publish_targets": ["instagram"],
+        "queue_order": None,
+        "scheduled_at": None,
+        "created_at": _now_iso(),
+        "generation_origin": ORIGIN_MANUAL_FESTIVAL,
+    }
+    post = save_social_post(post_id, payload)
+    post = mark_social_post_selected(post_id) or post
+    return schemas.SocialPostDraftResponse(post=_coerce_social_draft(post))
+
 
 @router.post("/cron/social.generate-festivals")
 async def cron_social_generate_festivals(request: Request):

@@ -1143,6 +1143,11 @@ export const api = {
       token,
       body: { client_id: clientId },
     }),
+  uploadFestivePost: (token, clientId, fields) =>
+    apiFetch('/social.festivals.upload', {
+      token,
+      body: { client_id: clientId, ...fields },
+    }),
   saveSocialSchedule: (
     token,
     clientId,

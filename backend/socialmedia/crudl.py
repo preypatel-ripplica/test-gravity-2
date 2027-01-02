@@ -149,7 +149,8 @@ def social_post_update(body: PostUpdateBody, auth: dict = Depends(current_user))
     require_internal(auth)
     require_domain_access(auth["user_id"], body.project_id, DOMAIN)
     if not social_posts_col().find_one(
-        {"id": body.post_id, "project_id": body.project_id}
+        {"id": body.post_id, "project_id": body.project_id},
+        {"_id": 1},
     ):
         raise HTTPException(404, "Post not found")
     patch = body.model_dump(exclude={"project_id", "client_id", "post_id"}, exclude_none=True)
@@ -226,6 +227,7 @@ def social_post_queue_add(body: PostGetBody, auth: dict = Depends(current_user))
     # append to end of queue
     last = social_posts_col().find_one(
         {"project_id": body.project_id, "status": "queued"},
+        {"_id": 0, "queue_order": 1},
         sort=[("queue_order", -1)],
     )
     order = float((last or {}).get("queue_order") or 0) + 1
